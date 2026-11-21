@@ -772,6 +772,61 @@ compléter — non encore implémenté au moment de la rédaction de cette conve
 de réserve textuelle (`non satisf`, `non respect`, `requise? pour`, `non conforme`) sans
 `caveat_motif` renseigné en parallèle.
 
+### Convention — Boolean slot checks (ENG-080)
+
+> **Règle obligatoire** : tout slot à sémantique booléenne (`OUI`/`NON`, `YES`/`NO`,
+> `true`/`false`, `1`/`0`) **doit** être testé via le pattern regex générique ci-dessous,
+> jamais avec `eq 'OUI'` ou `eq 'YES'` seul.
+
+**Pourquoi :** `JSON->decode()` transforme un booléen JSON natif (`true`/`false`) en objet
+`JSON::PP::Boolean` qui se stringifie en `"1"` ou `""`  — pas en `"OUI"`. Un test strict
+`eq 'OUI'` échoue silencieusement sur tout fichier projet qui encode ces champs en JSON
+natif (cas courant dans `project-scale.json` généré par `chorus-create-project`), ou sur
+un sandbox anglais (valeur `"YES"` au lieu de `"OUI"`). Le pipeline ne crash pas — il
+produit des verdicts NON_CONFORME alors que CONFORME était attendu.
+
+| Source JSON | Valeur Perl | `eq 'OUI'` | pattern regex |
+|---|---|---|---|
+| `true` (JSON natif) | `JSON::PP::Boolean` → `"1"` | ❌ | ✅ |
+| `"YES"` (sandbox anglais) | `"YES"` | ❌ | ✅ |
+| `1` (entier) | `"1"` | ❌ | ✅ |
+| `"OUI"` (sandbox français) | `"OUI"` | ✅ | ✅ |
+
+**Pattern de référence :**
+
+```perl
+# ✅ CORRECT — générique (FR, EN, JSON boolean, entier 1)
+if (($val // '') =~ /^(1|oui|true|yes)$/i) {
+  $f->set('verdict_X', 'CONFORME');
+  ...
+}
+
+# ✅ CORRECT — négation
+unless (($val // '') =~ /^(1|oui|true|yes)$/i) {
+  $f->set('verdict_X', 'NON_CONFORME');
+  ...
+}
+
+# ❌ INCORRECT — casse sur project-scale.json et sandboxes anglais
+if ($val eq 'OUI') { ... }
+
+# ❌ INCORRECT — même défaut côté négatif
+if ($val eq 'NON') { ... }
+```
+
+**Cas d'usage typiques :** slots `est_ecrit`, `est_publie`, `droits_reserves`,
+`has_encryption`, `is_embedded`, etc. — tout slot déclaré `OUI`/`NON` dans le
+Dictionnaire des slots de l'org KB.
+
+> **Note :** cette règle s'applique dans EFFET/ACTION, dans Helpers.pm, et dans
+> CONDITION/EXCEPTION lorsque le test porte sur un slot booléen. Elle ne s'applique
+> pas aux comparaisons de type_element ou de codes normatifs (valeurs contrôlées
+> par Feed.pm, toujours des strings ASCII pures).
+
+**Détection automatique :** `chorus-audit-rules Phase 3.26` (ENG-080) signale en
+🟡 MINOR tout `eq 'OUI'` ou `eq 'NON'` non protégé par un pattern regex dans les
+règles YAML.
+
 ### TERMINAL — Automatic Termination
 
 ```yaml

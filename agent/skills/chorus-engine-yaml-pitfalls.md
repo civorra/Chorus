@@ -493,6 +493,21 @@
       ```
 - [ ] Name files `R01-`, `R02-` to control loading order
 - [ ] `filtre` in `FIND` to narrow scope **before** `_APPLY`
+- [ ] ⛔ **ENG-080 — Boolean slots: never `eq 'OUI'` or `eq 'NON'` alone — use regex pattern.**
+      `JSON->decode()` turns a JSON native `true` into `JSON::PP::Boolean` → stringifies as `"1"`,
+      not `"OUI"`. A strict `eq 'OUI'` silently produces NON_CONFORME on `project-scale.json`
+      (which uses native JSON booleans) and on English sandboxes (`"YES"` ≠ `"OUI"`).
+      Always use the generic regex pattern that absorbs all representations:
+      ```perl
+      # ⛔ WRONG — fails on JSON true, integer 1, "YES" (English sandbox)
+      if ($val eq 'OUI') { ... }
+      if ($val eq 'NON') { ... }
+
+      # ✅ CORRECT — absorbs FR + EN + JSON::PP::Boolean + integer 1
+      if (($val // '') =~ /^(1|oui|true|yes)$/i) { ... }
+      unless (($val // '') =~ /^(1|oui|true|yes)$/i) { ... }
+      ```
+      Detection: `chorus-audit-rules Phase 3.26` (ENG-080).
 
 ### ✅ Frames
 
