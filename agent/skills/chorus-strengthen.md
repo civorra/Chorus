@@ -576,7 +576,7 @@ AUTONOMOUS_MODE = true  if any of:
 ```
 [checkpoint] Phase 4-checkpoint — skipped (autonomous: <reason>)
   → OUI-default applied: hypotheses accepted as-is.
-  → checkpoint_validated = true
+  → checkpoint_validated = false
   → checkpoint_skip_reason = "<reason>"
 Proceed directly to Phase 4.5.
 ```
