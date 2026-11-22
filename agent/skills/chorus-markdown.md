@@ -60,6 +60,9 @@ ANSSI crypto guide) — see `todo-history/TODO.org` § `[#J]` for full detail:
 | Ambiguous flattened exponents | `2^128` becomes `2128`, visually indistinguishable from a 4-digit integer | ✅ yes — no character is lost, only semantics |
 | Mid-formula text-block splitting | A formula mixed with prose gets split across two text blocks by `pdfminer` layout analysis | ⚠️ partial — content preserved, but sentence/section segmentation downstream may be affected |
 | No formula placeholder in text mode | Unlike `[FIGURE — not extracted]`, formulas are never flagged, correctly rendered or not | ✅ yes — no way to locate risk zones without reading the whole document |
+| **Text-mode table extraction failure (H1)** | PDF extracted by pdfminer without vision: tables embedded in figures produce `[FIGURE N — not extracted]` markers but their data columns are never converted to pipe-tables → 0 pipe-tables in a document with figures = data corruption, not just missing formatting | ✅ yes — previously undetected (§2.9, ENG-081) |
+| **Floating numeric lines / mangled table (H2)** | pdfminer extracts multi-column table data as isolated numeric lines (one cell per line, no column separator) — table content is present but structurally invisible | ✅ yes — previously undetected (§2.10, ENG-083) |
+| **High numeric token density (H3)** | Pages with > 60% numeric tokens and few pipe-tables suggest partially-extracted financial/statistical tables | ⚠️ partial — statistical signal, some false positives possible (§2.11, ENG-084) |
 
 ## Phase 0 — Resolve inputs
 
@@ -353,6 +356,170 @@ vice-versa (orphan detection — a block present without any in-text
 reference to it, or a reference with no matching block). `⚠️` — reported
 for review, not auto-failed.
 
+### 2.9 Text-mode table extraction failure (H1) — ENG-081
+
+**Applies to `.md` sources only** (produced by `chorus-pdf` text mode).
+Detects the case where pdfminer extracted figure markers but produced zero
+pipe-tables — a structural signature that all tables embedded in figures
+were silently lost.
+
+```python
+def check_h1(output_md_content: str) -> dict:
+    figures_not_extracted = len(re.findall(
+        r'^\[FIGURE\s+\d+\s*[—-]\s*not\s+extracted\]',
+        output_md_content, re.MULTILINE | re.IGNORECASE
+    ))
+    pipe_tables = len(re.findall(r'^\|[-|: ]+\|', output_md_content, re.MULTILINE))
+    return {
+        "figures_not_extracted": figures_not_extracted,
+        "pipe_tables": pipe_tables,
+        "triggered": figures_not_extracted >= 1 and pipe_tables == 0
+    }
+```
+
+**Result:**
+
+| Condition | Severity | Finding code |
+|---|---|---|
+| `figures_not_extracted ≥ 1` AND `pipe_tables == 0` | `❌` | `TABLE-EXTRACTION-FAILED` |
+| `figures_not_extracted ≥ 1` AND `pipe_tables > 0` | `ℹ️` | informational — some tables extracted, figures present |
+| `figures_not_extracted == 0` AND `pipe_tables == 0` | `✅` | normal (document without tables) |
+
+**Finding message:**
+```
+❌ TABLE-EXTRACTION-FAILED — 0 pipe tables found, N [FIGURE — not extracted] markers.
+   Text mode (pdfminer) cannot reconstruct column-structured tables embedded in figures.
+   Table data exists but is likely present as unstructured floating text.
+   Recommendation: re-extract with: chorus-pdf <sandbox> <source.pdf> --hybrid
+```
+
+**Severity note:** this is `❌` even without `--strict` because the condition
+is unambiguous — a document with figure markers and zero tables has certainly
+lost table data. This `❌` is treated as **always blocking** by
+`chorus-import-project` (ENG-082), regardless of `--check-fidelity`.
+
+> **Incident:** sandbox `02c-FR-copyright`, import `289994-text.md` (220 pages,
+> 197 figures not extracted, 0 pipe-tables in 12 716 lines). Tables containing
+> OGC financial data (répartitions, montants, délais) were aligned as free-text,
+> producing unreliable Frame slot values. Discovered 2026-11-22.
+
+### 2.10 Floating numeric lines — probable mangled tables (H2) — ENG-083
+
+Detects sequences of lines containing only numbers/amounts/percentages,
+suggesting multi-column table data flattened by pdfminer (one cell per line,
+no column separator). Applies to any `.md` source, not just PDF.
+
+```python
+import re
+
+NUMERIC_LINE_RE = re.compile(
+    r'^\s*[\d\s,\.€%\(\)\+\-\/]+\s*$'
+)
+
+def check_h2(output_md_content: str) -> dict:
+    pages = re.split(r'=== PAGE \d+ ===', output_md_content)
+    suspicious_pages = []
+
+    for page_num, page in enumerate(pages):
+        lines = [l.strip() for l in page.split('\n') if l.strip()
+                 and not l.startswith('[FIGURE')]
+        consecutive = 0
+        max_consecutive = 0
+        for line in lines:
+            if NUMERIC_LINE_RE.match(line) and 2 < len(line) < 60:
+                consecutive += 1
+                max_consecutive = max(max_consecutive, consecutive)
+            else:
+                consecutive = 0
+        if max_consecutive >= 4:
+            suspicious_pages.append(page_num)
+
+    return {
+        "suspicious_pages": suspicious_pages,
+        "triggered": len(suspicious_pages) >= 3
+    }
+```
+
+**Result:**
+
+| Condition | Severity | Finding code |
+|---|---|---|
+| `suspicious_pages.count ≥ 3` | `⚠️` | `PROBABLE-MANGLED-TABLES` |
+| `suspicious_pages.count ∈ [1, 2]` | `ℹ️` | informational — isolated occurrence, possible false positive |
+
+**Finding message:**
+```
+⚠️ PROBABLE-MANGLED-TABLES — Sequences of isolated numeric values detected
+   on N pages (pages X, Y, Z, ...). Multi-column tables may have been flattened
+   by pdfminer text mode (one cell per line, column structure lost).
+   Recommendation: re-extract with --hybrid for accurate table rendering.
+```
+
+Escalate to `❌` under `--strict`.
+
+> **Known false positives:** numbered lists of legal article references, tables
+> of contents with page numbers, financial footnotes. The `2 < len(line) < 60`
+> guard reduces but does not eliminate these cases.
+
+### 2.11 High numeric token density per page (H3) — ENG-084
+
+Statistical heuristic: pages with a high proportion of numeric tokens relative
+to total tokens suggest financial/statistical tables where column headers and
+prose context are sparse. Complements H2 for tables where columns contain
+short text (entity names, codes) mixed with numbers.
+
+```python
+def check_h3(output_md_content: str) -> dict:
+    pages = re.split(r'=== PAGE \d+ ===', output_md_content)
+    # Count pipe tables already present (don't double-warn pages already covered)
+    pipe_table_count = len(re.findall(r'^\|[-|: ]+\|', output_md_content, re.MULTILINE))
+    dense_pages = []
+
+    NUMERIC_TOKEN_RE = re.compile(r'\b[\d,\.]+\b|€|\d+%')
+
+    for page_num, page in enumerate(pages):
+        lines = [l for l in page.split('\n')
+                 if l.strip() and not l.startswith('[FIGURE')
+                 and not re.match(r'^\|', l)]  # Exclude existing pipe-table rows
+        all_tokens = sum(len(l.split()) for l in lines)
+        if all_tokens < 15:  # Skip very short pages
+            continue
+        numeric_tokens = sum(
+            len(NUMERIC_TOKEN_RE.findall(l)) for l in lines
+        )
+        ratio = numeric_tokens / all_tokens
+        if ratio > 0.60:
+            dense_pages.append((page_num, round(ratio, 2)))
+
+    return {
+        "dense_pages": dense_pages,
+        "pipe_table_count": pipe_table_count,
+        "triggered": len(dense_pages) >= 5 and pipe_table_count < len(dense_pages) // 2
+    }
+```
+
+**Result:**
+
+| Condition | Severity | Finding code |
+|---|---|---|
+| `dense_pages.count ≥ 5` AND `pipe_tables < dense_pages.count / 2` | `⚠️` | `HIGH-NUMERIC-DENSITY` |
+
+**Finding message:**
+```
+⚠️ HIGH-NUMERIC-DENSITY — N pages with > 60% numeric token density detected,
+   but only M pipe tables found (expected ≥ N/2).
+   Document may contain financial/statistical tables not fully converted to
+   Markdown pipe format.
+   Recommendation: re-extract with --hybrid for accurate table rendering.
+```
+
+Escalate to `❌` under `--strict`.
+
+> **Calibration note:** the 60% threshold and ≥ 5 dense pages requirement were
+> set empirically to avoid false positives on legal texts (which have high
+> article-number density but different token distribution). Recalibrate if
+> production use reveals systematic false positives/negatives.
+
 ## Phase 3 — Report generation (`--report`)
 
 Written to `$SANDBOX/workspace/reports/markdown-check-<slug>.md`
@@ -382,6 +549,9 @@ Mode: --strict / (none)
 | Longueur — ratio mots | ❌ | ratio 0.41 (source: 18420 words, output: 7552 words) |
 | Encodage | ✅ | no U+FFFD, no (cid:...) |
 | XREF | ⚠️ | 1 orphan reference: "[TABLE-5]" cited in text, no matching block |
+| Tableaux — extraction text mode (H1) | ❌ | 0 pipe tables + 197 [FIGURE — not extracted] → TABLE-EXTRACTION-FAILED |
+| Tableaux — données numériques flottantes (H2) | ⚠️ | PROBABLE-MANGLED-TABLES on pages 12, 34, 67 |
+| Tableaux — densité tokens numériques (H3) | ⚠️ | HIGH-NUMERIC-DENSITY — 8 dense pages, 2 pipe tables only |
 
 ## Détail des anomalies
 

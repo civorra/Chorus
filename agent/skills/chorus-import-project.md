@@ -208,6 +208,41 @@ For each source in <source…>:
       Call: chorus-markdown <sandbox> <source_original.ext> <converted_path> --report
       # Non-blocking: report written, Phase 3 proceeds regardless.
 
+    # ⛔ H1 gate — TABLE-EXTRACTION-FAILED is ALWAYS blocking (ENG-081/ENG-082)
+    # Regardless of --check-fidelity. H1 indicates structural data corruption,
+    # not a formatting imperfection: aligning against floating numeric text produces
+    # unreliable Frame slot values that silently pollute the project JSON.
+    #
+    # Detection: read the markdown-check report and look for the H1 finding code.
+    report_path = f"$SANDBOX/workspace/reports/markdown-check-{slug}.md"
+    if report_path contains "TABLE-EXTRACTION-FAILED":
+      if --force-fidelity-bypass:
+        Print: "⚠️  [import] --force-fidelity-bypass active — H1 gate skipped.
+                Table data in <converted_path> may be corrupted (floating numbers).
+                Alignment results will be unreliable for table-sourced slots."
+        # Continue with import (operator explicitly overrides)
+      else:
+        HARD STOP:
+          """
+          ⛔ chorus-import-project — fidelity gate H1 (ENG-082)
+
+          Source : <source_original.ext>
+          Output : <converted_path>
+          Finding: TABLE-EXTRACTION-FAILED
+                   0 pipe tables found, N [FIGURE — not extracted] markers.
+                   Text mode (pdfminer) cannot reconstruct column-structured
+                   tables embedded in figures. Table data is present as
+                   unstructured floating text — alignment against it will
+                   produce incorrect slot values.
+
+          Fix:
+            1. chorus-pdf <sandbox> <source_original.ext> --hybrid
+            2. Re-run: chorus-import-project <sandbox> <hybrid-output.md> ...
+
+          Override (not recommended):
+            chorus-import-project ... --force-fidelity-bypass
+          """
+
     # Step 4 — Record the converted file under the dedicated section
     # (NOT under * Corpus — see warning above). Done once per source, here,
     # regardless of Single/Merge/Batch mode. The produced project-import-*.json
