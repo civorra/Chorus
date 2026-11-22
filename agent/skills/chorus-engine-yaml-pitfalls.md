@@ -171,8 +171,15 @@
       # ⛔ WRONG — non-conforming Frames silently skipped; slot never set
       CONDITION: |
         SomeHelper->is_valid($f->get('val'), SomeHelper->min_required($f->get('type')))
-      # ✅ CORRECT — always fires when data is present; get() traverses _ISA and _DEFAULT
+      # ⛔ WRONG — flow scalar quoted with && → Chorus::Engine warning "CONDITION spans
+      #   multiple Perl statements but is not wrapped in do { ... }" (check 3.5b)
       CONDITION: "defined $f->get('val') && defined $f->get('type')"
+      # ✅ CORRECT — always fires when data is present; get() traverses _ISA and _DEFAULT
+      CONDITION: |
+        do {
+          defined $f->get('val')
+          && defined $f->get('type')
+        }
       # ACTION then computes and sets 'result_ok' to 'OUI' or 'NON'
       ```
 - [ ] **Conditional ACTION without `else`**: if the `if` modifies nothing and returns `1` → infinite loop until `_MAX_CYCLES`.

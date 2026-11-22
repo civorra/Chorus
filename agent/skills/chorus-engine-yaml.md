@@ -1140,7 +1140,8 @@ CONDITION: |
 
 | Cas | Forme correcte | Exemple |
 |---|---|---|
-| Expression courte (1 ligne) | Quoted scalar `'...'` | `CONDITION: 'defined $f->{slot}'` |
+| Expression courte **sans** `&&`/`\|\|`/`;` (1 opérateur max) | Quoted scalar `'...'` | `CONDITION: 'defined $f->{slot}'` |
+| Expression avec `&&` / `\|\|` / `;` | Literal block `\|` + `do {}` | `CONDITION: \|` + `do {` indenté |
 | Bloc multi-lignes avec `do {}` | Literal block `\|` | `CONDITION: \|` + bloc indenté |
 | Expression longue sans `do {}` | Literal block `\|` | `CONDITION: \|` + expression |
 
@@ -1148,7 +1149,23 @@ CONDITION: |
 > `do {`, un `if (`, ou tout autre bloc Perl multi-lignes **DOIT** utiliser `|` comme
 > indicateur de scalaire. Ne jamais écrire `CONDITION: do {` sans `|`.
 >
-> **Détection :** `chorus-check Phase 1.5 Step 5n` (ENG-051) scanne
+> ⛔ **Règle stricte — flow scalar multi-opérateur (ENG-051 / check 3.5b) :**
+> Un quoted scalar `CONDITION: '...'` ou `CONDITION: "..."` contenant `&&`, `||` ou `;`
+> **est interdit** — Chorus::Engine émet un warning "CONDITION spans multiple Perl
+> statements but is not wrapped in do { ... }" à l'exécution.
+> **Toujours utiliser `|` + `do {}` dès qu'il y a plus d'un opérateur booléen.**
+> ```yaml
+> # ⛔ INTERDIT — flow scalar avec &&
+> CONDITION: 'defined $f->get("a") && defined $f->get("b")'
+> # ✅ CORRECT
+> CONDITION: |
+>   do {
+>     defined $f->get('a')
+>     && defined $f->get('b')
+>   }
+> ```
+>
+> **Détection :** `chorus-audit-rules Phase 3.5b` + `chorus-check Phase 1.5 Step 5n` (ENG-051) scanne
 > `^CONDITION: [^|'"]` dans tous les fichiers `.yml` — toute correspondance est un bug.
 
 > **Incident :** session 2026-11-14, sandbox `03b-contruction-bois-HABITATION` —

@@ -1666,7 +1666,10 @@ YAML Checklist:
             && defined $f->get('slot_b')
         }
       ```
-      Une `CONDITION` sur une seule ligne peut utiliser les quotes `CONDITION: '...'`.
+      Une `CONDITION` sur une seule ligne peut utiliser les quotes `CONDITION: '...'`
+      **uniquement si elle contient un seul opérateur (pas de `&&`, `||`, ni `;`).**
+      Dès qu'il y a plusieurs opérateurs → utiliser `|` + `do {}` obligatoirement.
+      `chorus-audit-rules Phase 3.5b` détecte les flow scalars multi-opérateurs.
       `chorus-check Phase 1.5 Step 5n` détecte toute occurrence de `^CONDITION: [^|'"]`.
 - [ ] ⛔ **Use `|` (literal block scalar) for multi-line `ACTION` — never `>`.** `>` folds newlines to spaces: a `# comment` line followed by an `if` statement on the next line becomes a single line after folding — `# comment if (condition) {` — the `if` is now part of the comment and silently never executes. See `chorus-engine-yaml.md` checklist for the full pattern and correct example.
 - [ ] ⛔ **One rule per YAML file. Never use `---` document separator.** `Chorus::Engine::loadRules()` calls `YAML::LoadFile()` which reads only the **first** YAML document. Any rule after `---` is silently ignored — no error, no warning.
