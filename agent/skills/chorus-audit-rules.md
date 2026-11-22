@@ -217,12 +217,63 @@ Finding: `🟠 HASH-READ-DOMAIN — $f->{slot} contourne ->get(), ignore _DEFAUL
 
 ### 3.5 — Multi-statement CONDITION/EXCEPTION without `do{}` — 🟠 SIGNIFICANT
 
+**Sub-check 3.5a — block scalar (`|`) with `;` and no `do {`**
+
 ```
-Pattern: CONDITION or EXCEPTION value contains ';' (after stripping trailing ';')
+Pattern: CONDITION/EXCEPTION is a block scalar (|)
+  AND its content contains ';' (after stripping trailing ';')
   AND does not start with 'do {'
 ```
 
-Finding: `🟠 MULTISTATEMENT-GUARD — CONDITION multi-instruction sans do{} → seule la première expression est gardée`
+```bash
+# Detect block-scalar CONDITION/EXCEPTION with ';' but no 'do {'
+perl -0777 -ne '
+  while (/^(CONDITION|EXCEPTION):\s*\|\n((?:  .+\n)*)/mg) {
+    my ($key, $body) = ($1, $2);
+    next if $body =~ /^\s*do\s*\{/;
+    if ($body =~ /;/) {
+      print "$ARGV — $key: block scalar with ; but no do{}\n";
+    }
+  }
+' $SANDBOX/rules/*/*.yml
+```
+
+Finding: `🟠 MULTISTATEMENT-GUARD — CONDITION block-scalar multi-instruction sans do{} → seule la première expression est gardée`
+
+**Sub-check 3.5b — flow scalar (`'...'` or `"..."`) with `&&`, `||`, or `;`** *(gap découvert 2026-11-22)*
+
+```
+Pattern: CONDITION or EXCEPTION is a YAML flow scalar (single-quoted '...'
+  or double-quoted "...") AND its value contains && or || or ;
+  → multi-operator expression in a single-line string NOT wrapped in do{}
+  → Chorus::Engine warns "CONDITION spans multiple Perl statements
+    but is not wrapped in do { ... }" at runtime
+  → invisible to check 3.5a (no | marker) and to check 3.19 (not unquoted)
+```
+
+```bash
+# Detect flow-scalar CONDITION/EXCEPTION with multi-operator content
+grep -rnE "^(CONDITION|EXCEPTION):\s*['\"].*(\&\&|\|\||;).*['\"]" \
+  $SANDBOX/rules/*/*.yml
+```
+
+Finding: `🟠 MULTISTATEMENT-GUARD-FLOW — CONDITION flow scalar avec && / || / ; sans do{} → warning runtime Chorus::Engine`
+
+If `--fix`: rewrite the CONDITION/EXCEPTION as a block scalar wrapped in `do {}`:
+```
+Before: CONDITION: 'expr1 && expr2'
+After:  CONDITION: |
+          do {
+            expr1
+            && expr2
+          }
+```
+Auto-fixable. Strip outer quotes, split on `&&`/`||`, wrap in `do { }` block scalar.
+
+> **Incident:** sandbox `02c-FR-copyright`, `rules/agent-eligibilite/R04-oeuvre-orpheline.yml`
+> — Mode A Pass 1 (commit `b5c257e`) — `CONDITION: 'defined $e->get("est_divulguee") && ...'`
+> déclenché le warning à l'exécution dans la webapp mais non détecté par `chorus-audit-rules`
+> ni par les passes `--enrich` ultérieures. Corrigé commit `<next>` (2026-11-22).
 
 ### 3.6 — `non_conformity_motif` absent on NON_CONFORME branch — 🟡 MINOR
 
