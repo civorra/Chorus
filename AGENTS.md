@@ -156,6 +156,29 @@ status: IN_PROGRESS
 - Never run `git add agent/` as a bulk command — always use `git add agent/skills/` and `git add agent/org/` explicitly.
 - `git add -A` or `git add .` are forbidden without prior verification of staged content.
 
+### `agent/kb/` — update matrix
+
+Each `agent/kb/` file has specific update triggers. The rule: **same session as the change that made it stale**.
+
+| Event | KB file(s) to update |
+|---|---|
+| `lib/Chorus/Engine.pm` modified | `components.org` · `architecture.org` |
+| `lib/Chorus/Frame.pm` modified | `components.org` · `pitfalls.org` |
+| `lib/Chorus/Expert.pm` modified | `components.org` · `architecture.org` |
+| New pitfall discovered (any source) | `pitfalls.org` |
+| `chorus-templates.md` modified (guard added, bug fixed) | `templates.org` |
+| `run.pl` output format changed (new field, timestamp format) | `pipeline-dataflow.org` · `templates.org` |
+| Webapp scanner naming convention changed | `pipeline-dataflow.org` |
+| Helpers.pm collision / naming convention changed | `helpers-pm.org` |
+| New YAML DSL pattern or pitfall (from `chorus-audit-rules` finding) | `yaml-dsl-patterns.org` · `pitfalls.org` |
+| New ADR accepted | `decisions/ADR-NNN.org` · `decisions/ADR-index.org` |
+| `chorus-check` Phase 1.5 slot derivation logic changed | `templates.org` (§ T1 SLOTS_REQUIS) |
+
+> **Scope:** `agent/kb/` is excluded from CPAN (`MANIFEST.SKIP`). These files are for
+> ECA development sessions only — **never** load them from within a Chorus skill.
+> Skills are operationally self-contained; the KB accelerates development work on skills
+> and engine internals in Emacs-ECA sessions.
+
 ## KB org ↔ YAML sync
 
 > **Context (ENG-041):** the `.org` agent files under `$SANDBOX/agent/chorus/` are the
@@ -272,7 +295,7 @@ ne peut pas rester `pending` ou être sautée.
 
 | Trigger / Context | Type | Skill | Agent |
 |---|---|---|---|
-| Perl code created or modified in this repository | auto | `perl-coding.md` + `./agent/skills/chorus-engine.md` + **read `./agent/kb/components.org` + `./agent/kb/pitfalls.org` before starting; update them in the same session if internals change** | `architect` |
+| Perl code created or modified in this repository | auto | `perl-coding.md` + `./agent/skills/chorus-engine.md` + **read `./agent/kb/components.org` + `./agent/kb/pitfalls.org` + `./agent/kb/helpers-pm.org` + `./agent/kb/templates.org` + `./agent/kb/pipeline-dataflow.org` before starting; update relevant KB files in the same session if internals change** | `architect` |
 | `chorus-quickstart` | command | `./agent/skills/chorus-quickstart.md` — **pipeline overview**: Path A (real project via `chorus-import-project`) vs Path B (synthetic coverage via `chorus-create-project`), step-by-step from corpus to compliance report, reinforcement loop, sandbox layout | `fast` |
 | `chorus-pdf <sandbox-name> <file.pdf> [--out <slug>] [--auto] [--hybrid] [--images] [--batch]` | command | `./agent/skills/chorus-pdf.md` — extracts PDFs → enriched corpus. **4 modes: default (auto-detect → `--hybrid` if API key present, otherwise pdfminer without API → `-text.txt`) · `--hybrid` (pdfminer + cropped vision → `-vision.md`, default when key present) · `--auto` (pdfminer + targeted LLM vision → `-vision.md`) · `--images` (LLM vision all pages → `-vision.md`).** Prerequisite for `chorus-feed` when the corpus contains PDFs. | `architect` |
 | `chorus-word <sandbox-name> <file.docx> [--out <slug>] [--batch]` | command | `./agent/skills/chorus-word.md` — extracts Word documents (.docx) → enriched corpus. **2 modes: default (auto-detect → `--hybrid` if API key present, python-docx text + Claude vision on embedded images → `-vision.md`) · text fallback (python-docx only → `-text.txt`).** Tables reconstructed as Markdown pipe (merged-cell aware). XREF pass links figure identifiers to paragraph text. Prerequisite for `chorus-feed` when the corpus contains DOCX files. | `architect` |
@@ -295,7 +318,9 @@ ne peut pas rester `pending` ou être sautée.
 | `chorus-audit-rules <sandbox-name> [--agent <slug>] [--fix] [--report]` | **auto** after `chorus-feed` Mode A/B — ⛔ **gate obligatoire pre-`chorus-check`** (ENG-057) · command | `./agent/skills/chorus-audit-rules.md` — semantic audit of YAML rules vs agent `.org` definitions: (1) header slots (ENTRÉES/SORTIES/HELPERS) vs EFFET reads/writes, (2) `.org` Catalogue + Contraintes & Pitfalls vs CONDITION/EFFET implementation, (3) engine pitfalls (PREMISSES-PERL-EXPR ENG-047, filtre-not-string, fmatch(value=>), hash-read-domain, multistatement-guard, missing-motif, missing-rule-trace), (4) CHERCHER/CONDITION/EFFET scope coherence. Read-only by default; `--fix` auto-corrects syntactic pitfalls only (Phase 3 subset). Loads `chorus-engine-yaml.md` as prerequisite. Run before `chorus-check`. | `code` |
 | `chorus-kb-maintenance <sandbox-name> [--since <date\|sha>] [--patch] [--report]` | command | `./agent/skills/chorus-kb-maintenance.md` — audits KB internal consistency over time: (1) engine-side drift of skills/templates that generate rules/org content since the sandbox's KB creation, (2) for every YAML rule touched since creation (sandbox must be a git repo), checks its `.org` Rule Catalog entry is still aligned, (3) scans every `.yml` against the mechanical pitfall checklist from `chorus-engine-yaml.md` (`do{}` wrapping, `filtre` string vs mapping, `|` vs `>` for multi-line `ACTION`, `$f->{slot}` vs `->get()`, `non_conformity_motif` presence, unfiltered `fmatch`, BOARD-global vs Frame-local confusion, etc.) — `--patch` auto-fixes only the purely syntactic subset, semantic findings always reported for review, (4) checks `README.org` against ground truth (agent/rule counts, pipeline order, last-feed date, coverage claims). Also covers `.kb-hash`/`.template-hash` freshness, Rule Catalog ↔ YAML bijection, residual `.chorus-wip.md`, thesaurus orphan aliases. Never auto-commits. | `architect` |
 | `chorus-markdown <sandbox> <source> <output.md> [--strict] [--report]` | command | `./agent/skills/chorus-markdown.md` — validates that a Markdown/text file produced by a conversion or alignment skill (`chorus-pdf`, `chorus-word`, `chorus-excel`, `chorus-import-project`) is faithful to its source document: section completeness, table syntactic validity + count vs. source, borderless-table/rotated-header flattening heuristics, formula placeholder presence + ambiguous-exponent heuristic, word-count ratio, residual encoding artefacts, XREF orphan detection. `--strict`: blocks the pipeline (non-zero exit) on any `❌`. `--report`: writes `workspace/reports/markdown-check-<slug>.md`. Never modifies `<output.md>` — detection and reporting only. | `code` |
-| Writing or modifying a YAML rule | auto | *(no dedicated skill — apply engine conventions documented in `./agent/skills/chorus-engine-yaml.md`)* **⚠️ KB org sync required — see § "KB org ↔ YAML sync" below** | `code` |
+| Writing or modifying a YAML rule | auto | *(no dedicated skill — apply engine conventions documented in `./agent/skills/chorus-engine-yaml.md`)* **read `./agent/kb/yaml-dsl-patterns.org` + `./agent/kb/pitfalls.org` before starting** · **⚠️ KB org sync required — see § "KB org ↔ YAML sync" below** | `code` |
+| Modifying `chorus-templates.md` or debugging a generated file (`Feed.pm`, `run.pl`, `Agent/*.pm`, `Expert.pm`) | auto | *(no dedicated skill)* **read `./agent/kb/templates.org` + `./agent/kb/pipeline-dataflow.org` before starting; update `./agent/kb/templates.org` in the same session if a template bug is fixed or a guard is added** | `code` |
+| Analyzing or modifying a Chorus skill (`.md` file in `agent/skills/`) | auto | *(no dedicated skill)* **read `$EAKB` files relevant to the skill's domain before starting** — never on a command trigger (`chorus-feed sandbox corpus`, `chorus-check …`, etc.) which loads the skill for execution and never touches the KB: · skills generating YAML rules or `Helpers.pm` (`chorus-feed`, `chorus-audit-rules`, `chorus-kb-maintenance`) → `./agent/kb/yaml-dsl-patterns.org` + `./agent/kb/helpers-pm.org` + `./agent/kb/pitfalls.org` · skills generating `Feed.pm` / `Expert.pm` / `run.pl` (`chorus-check`) → `./agent/kb/templates.org` + `./agent/kb/pipeline-dataflow.org` · skills analysing pipeline output (`chorus-strengthen`, `chorus-complete-report`) → `./agent/kb/pipeline-dataflow.org` · any skill → `./agent/kb/pitfalls.org` (minimum) | `code` |
 | `deep-chorus [<focus>]` | command | `./agent/skills/deep-chorus.md` — deep implementation analysis of `Chorus::*` sources; maps internal data structures, documents undocumented mechanisms, identifies extension points. Focus options: `backward-chaining` · `explain` · `planner` *(omit for full analysis)* | `architect` |
 | `cpan-release` | command | `./agent/skills/cpan-release.md` *(local — not distributed in the CPAN package)* | `code` |
 | `git-ctx` | command | *(no skill — call `git__git_branch` + `git__git_status` + `git__git_log` on this repository)* | `fast` |
