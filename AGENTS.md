@@ -252,22 +252,22 @@ Dès qu'un skill > 1500 lignes est chargé, **créer un plan `eca__task` listant
 toutes ses phases numérotées avant de commencer la Phase 0.** Le plan doit être
 dérivé de la lecture complète du skill (Règle 1 en prérequis).
 
-**Seuil :** skills dépassant 1500 lignes (vérifiable via `wc -l`) :
+**Seuil :** skills dépassant 1500 lignes — vérifier via `wc -l agent/skills/<name>.md` (les tailles évoluent au fil des refactorisations) :
 
-| Skill | Lignes | Phases post-exécution critiques |
-|---|---|---|
-| `chorus-pdf.md` | 3233 | Phase 3.5 `chorus-markdown` ⛔ · Phase 4 README |
-| `chorus-check.md` | 2978 | Steps 5a-5o · Phase 4 rapport |
-| `chorus-feed.md` | 2790 | Phase 6.5 coverage · SP check |
-| `chorus-import-project.md` | 1691 | Thésaurus → `chorus-import-thesaurus.md` · audit-import NON OPTIONAL |
-| `chorus-engine-yaml.md` | 1559 | Checklist → `chorus-engine-yaml-pitfalls.md` · référence |
-| `chorus-create-project.md` | 1925 | Phase 5 JSON validation · README |
-| `chorus-excel.md` | 1570 | Phase 3.5 `chorus-markdown` ⛔ · Phase 4 README |
-| `chorus-word.md` | 1460 | Phase 3.5 `chorus-markdown` ⛔ · Phase 4 README |
+| Skill | Phases post-exécution critiques |
+|---|---|
+| `chorus-feed.md` | Phase 6.5 coverage · SP check |
+| `chorus-import-project.md` | Thésaurus → `chorus-import-thesaurus.md` · audit-import NON OPTIONAL |
+| `chorus-engine-yaml.md` | Checklist → `chorus-engine-yaml-pitfalls.md` · référence |
+| `chorus-excel.md` | Phase 3.5 `chorus-markdown` ⛔ · Phase 4 README |
+| `chorus-word.md` | Phase 3.5 `chorus-markdown` ⛔ · Phase 4 README |
 
 > **Pourquoi :** les phases finales (validation, README, rapport) sont invisibles
 > si le skill est lu partiellement. Leur omission invalide silencieusement la
 > chaîne qualité sans aucun signal d'erreur.
+>
+> **Skills refactorisés sous le seuil (ne plus créer de plan systématique) :**
+> `chorus-pdf.md` (ENG-042 — sous-skills par mode) · `chorus-check.md` (ENG-068/069 — `chorus-check-report.md`) · `chorus-create-project.md`
 
 ### Règle 3 — Clôture de plan : vérifier les tâches OBLIGATOIRE
 
