@@ -360,12 +360,11 @@ control priority. Multiple `loadRules()` calls accumulate.
 - [`doc/en/02-ai-agent.md`](doc/en/02-ai-agent.md) — LLM + Chorus pipeline, AI agent integration
 - [`doc/en/03-applications.md`](doc/en/03-applications.md) — application domains (construction, CSRD, MDR, DO-178C…)
 - [`doc/en/04-chorus-commands.md`](doc/en/04-chorus-commands.md) — `chorus-*` commands reference
-- [`doc/en/05-installation.md`](doc/en/05-installation.md) — installation & runtime environment
+- [Installation → `chorus-web` QUICKSTART.md](https://github.com/civorra/chorus-web/blob/devel/QUICKSTART.md) — installation (Docker, 4 steps)
 - [`doc/fr/01-intro.md`](doc/fr/01-intro.md) — concepts, architecture, DSL YAML (fr)
 - [`doc/fr/02-ai-agent.md`](doc/fr/02-ai-agent.md) — pipeline LLM + Chorus (fr)
 - [`doc/fr/03-applications.md`](doc/fr/03-applications.md) — domaines d'application (fr)
 - [`doc/fr/04-chorus-commands.md`](doc/fr/04-chorus-commands.md) — référence des commandes `chorus-*` (fr)
-- [`doc/fr/05-installation.md`](doc/fr/05-installation.md) — installation & environnement d'exécution (fr)
 
 ---
 
