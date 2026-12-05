@@ -1,0 +1,300 @@
+#+TITLE: Chorus — Helpers.pm Architecture & Patterns
+#+DATE: 2026-12-05
+#+PROPERTY: CATEGORY Component
+
+* Overview — What is Helpers.pm
+  :PROPERTIES:
+  :CATEGORY: Component
+  :COMPONENT: Helpers.pm / Agent build()
+  :END:
+
+Each agent in a Chorus pipeline MAY have a dedicated =Helpers.pm= module
+containing **pure Perl business logic** that is too complex or too stateful
+to encode directly in YAML ACTION blocks.
+
+#+begin_example
+Sandbox layout (one Helpers.pm per agent):
+  lib/<Namespace>/Agent/<Nom>/Helpers.pm   ← produced by chorus-feed
+  lib/<Namespace>/Agent/<Nom>.pm           ← imports and injects the helpers (T2)
+#+end_example
+
+Helpers are:
+- **Produced by** =chorus-feed= (Phase 5 — Helpers.pm generation)
+- **Imported and injected** by the agent's =build()= method (template T2)
+- **Called from** YAML =ACTION= (=EFFET=) blocks, not from =CONDITION= or =EXCEPTION=
+- **Never modified** between =chorus-feed= sessions — overwritten at the next enrichment
+
+** What belongs in Helpers.pm
+| ✅ Belongs here | ❌ Stays in YAML |
+|---|---|
+| Multi-tranche threshold calculations | Simple slot comparisons |
+| Complex category membership tests | Boolean =filtre= expressions |
+| Progressive tariff schedules | String normalisation (1–2 lines) |
+| Lookup tables with exceptions | =_rule_trace= push logic |
+| Reusable sub-expressions (≥ 2 rules) | Calls to =$SELF->BOARD= |
+
+⚠️ Helpers have **no access to =$SELF=, =fmatch()=, or any Chorus runtime**.
+They are plain Perl functions — the caller (the ACTION block) passes all required
+values as arguments.
+
+* Glob-aliasing — injection into Chorus::Engine
+  :PROPERTIES:
+  :CATEGORY: Component
+  :COMPONENT: Agent build() / T2
+  :END:
+
+YAML =ACTION= blocks are =eval='d inside =Chorus::Engine='s package.
+A simple =use <Namespace>::Agent::<Nom>::Helpers qw(fn)= in =Agent/<Nom>.pm= is
+**not sufficient**: the helper is visible in the agent module's namespace,
+not in =Chorus::Engine=.
+
+The mandatory injection pattern (template T2, =build()= method):
+
+#+begin_src perl
+{
+    no strict 'refs';
+    *{'Chorus::Engine::agent_myagent_helper1'} = \&agent_myagent_helper1;
+    *{'Chorus::Engine::agent_myagent_helper2'} = \&agent_myagent_helper2;
+}
+#+end_src
+
+This typeglob assignment aliases the helper function into the =Chorus::Engine=
+symbol table **before** =loadRules()= is called, making it available in all
+subsequent YAML eval contexts.
+
+** Injection timing
+=build()= order is mandatory:
+1. Import helpers via =use ... ::Helpers qw(fn1 fn2)=
+2. Inject via typeglob (=no strict 'refs'=)
+3. Call =loadRules()=
+
+Reversing steps 2 and 3 produces a "Undefined subroutine" error at the first
+cycle where the YAML ACTION is evaluated.
+
+* Naming convention — anti-collision rule (ENG-032)
+  :PROPERTIES:
+  :CATEGORY: Convention
+  :COMPONENT: Helpers.pm
+  :ENG: ENG-032
+  :END:
+
+All helper functions MUST be prefixed with =agent_<slug>_= where =<slug>= is
+the agent's canonical slug from =index.org= (lowercase, underscores).
+
+#+begin_src perl
+# ✅ CORRECT — agent-scoped name
+sub agent_droits_auteur_calcul_droit_suite { ... }
+sub agent_securite_incendie_classe_ef      { ... }
+
+# ⛔ WRONG — generic name, collision risk
+sub calcul_droit_suite  { ... }
+sub classe_ef           { ... }
+#+end_src
+
+** Why this matters (ENG-032)
+
+All helpers from all agents are injected into the **same** =Chorus::Engine=
+symbol table. When two agents both define =classe_ef=, the second agent to
+=build()= silently overwrites the first agent's function. The first agent then
+calls the wrong implementation with no error signal — producing incorrect
+verdicts that are very hard to diagnose.
+
+Discovered in session 2026-11-06, sandbox =06-CC-3.1.5=: agents
+=agent-adv-agd-alc= and =agent-ate-ava-aco= both had a helper named
+=class_family_completion_status=. The second agent's =build()= overwrote the
+first; the first agent's pipeline stalled at fixpoint. Fixed by renaming
+the collision function per-agent. No mechanical detection existed at the time
+(ENG-032 added detection to =chorus-audit-rules= Phase 4).
+
+** Detection
+=chorus-audit-rules= Phase 4 scans all =Helpers.pm= files and cross-checks
+against the prefix convention. Any helper without the =agent_<slug>_= prefix,
+or any name appearing in more than one agent's =@EXPORT_OK=, is flagged.
+
+* Module structure — canonical template
+  :PROPERTIES:
+  :CATEGORY: Convention
+  :COMPONENT: Helpers.pm
+  :END:
+
+#+begin_src perl
+package <Namespace>::Agent::<Nom>::Helpers;
+
+use strict;
+use warnings;
+use utf8;    # ENG-052 — mandatory for French/accented corpora
+
+use Exporter 'import';
+
+# Exhaustive list of exported helpers — chorus-check imports all of them.
+# Every helper listed here MUST have a corresponding typeglob injection
+# in Agent/<Nom>.pm build().
+our @EXPORT_OK = qw(
+    agent_<slug>_helper1
+    agent_<slug>_helper2
+);
+
+# --- agent_<slug>_helper1
+# Source corpus: §X.Y.Z — <article title>
+# Signature: agent_<slug>_helper1($arg1, $arg2) → <return type>
+# Called by: R0N-<slug>.yml (ACTION)
+# <prose description>
+sub agent_<slug>_helper1 {
+    my ($arg1, $arg2) = @_;
+    ...
+}
+
+1;
+#+end_src
+
+** Mandatory header comment per function
+
+| Field | Content |
+|---|---|
+| =Source corpus= | Normative reference (article + title) |
+| =Signature= | Types of arguments and return value |
+| =Called by= | YAML rule file(s) that call this helper |
+| Prose description | Semantic meaning, edge cases, exclusions |
+
+* Canonical patterns
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :COMPONENT: Helpers.pm
+  :END:
+
+** Pattern 1 — Progressive threshold / multi-tranche calculation
+
+Used for: tariff schedules (droits de suite, fees), scoring tables.
+
+#+begin_src perl
+# Signature: agent_<slug>_calcul_montant($valeur) → ($montant, $taux)
+sub agent_<slug>_calcul_montant {
+    my ($valeur) = @_;
+
+    # Guard — seuil d'exigibilité (§R...)
+    return (0, 0) unless defined $valeur;
+    return (0, 0) if $valeur < SEUIL_MIN;
+
+    my $montant = 0;
+
+    if ($valeur <= TRANCHE_1) {
+        $montant = $valeur * TAUX_1;
+    } else {
+        $montant += TRANCHE_1 * TAUX_1;
+        if ($valeur <= TRANCHE_2) {
+            $montant += ($valeur - TRANCHE_1) * TAUX_2;
+        } else {
+            $montant += (TRANCHE_2 - TRANCHE_1) * TAUX_2;
+            $montant += ($valeur - TRANCHE_2) * TAUX_3;
+        }
+    }
+
+    # Plafond absolu (§R... dernier alinéa)
+    $montant = PLAFOND if $montant > PLAFOND;
+
+    # Return: (montant arrondi, taux pondéré indicatif pour le motif)
+    my $taux = ($valeur > 0) ? ($montant / $valeur * 100) : 0;
+    return (sprintf("%.2f", $montant), sprintf("%.4f", $taux));
+}
+#+end_src
+
+** Pattern 2 — Category membership test (boolean)
+
+Used for: exception légale applicable, classe de matériaux, type d'acte autorisé.
+
+#+begin_src perl
+# Signature: agent_<slug>_categorie_valide($cat, $contexte) → Bool (0/1)
+sub agent_<slug>_categorie_valide {
+    my ($cat, $contexte) = @_;
+
+    return 0 unless defined $cat && $cat ne '';
+
+    $cat      = lc($cat);
+    $contexte = lc($contexte // '');
+
+    # Enumerate known categories with their applicable contexts
+    if ($cat eq 'categorie_a') {
+        return ($contexte =~ /^(contexte_1|contexte_2)$/) ? 1 : 0;
+    }
+    if ($cat eq 'categorie_b') {
+        return 0 if $contexte eq 'exclusion_connue';
+        return ($contexte =~ /^(contexte_1|contexte_3)$/) ? 1 : 0;
+    }
+
+    # Catch-all — unknown category
+    return 0;
+}
+#+end_src
+
+** Pattern 3 — Lookup table with structured exceptions
+
+Used for: coefficient par classe, seuil par type, ratio par zone.
+
+#+begin_src perl
+# Signature: agent_<slug>_seuil($type, $condition) → ($seuil_min, $seuil_max)
+sub agent_<slug>_seuil {
+    my ($type, $condition) = @_;
+
+    # Static lookup table derived from corpus thresholds (§X.Y)
+    my %TABLE = (
+        'type_a' => { 'cond_1' => [10, 30], 'cond_2' => [15, 40] },
+        'type_b' => { 'cond_1' => [20, 50], 'default' => [25, 60] },
+    );
+
+    my $entry = $TABLE{$type // ''} or return (undef, undef);
+    my $row   = $entry->{$condition // ''} // $entry->{default}
+                or return (undef, undef);
+
+    return @$row;
+}
+#+end_src
+
+* What Helpers.pm must NOT do
+  :PROPERTIES:
+  :CATEGORY: Constraint
+  :COMPONENT: Helpers.pm
+  :END:
+
+| ⛔ Forbidden | Reason |
+|---|---|
+| Use =$SELF=, =$agent=, =fmatch()= | No Chorus runtime available; function is called outside the Frame context |
+| Call =$f->set(...)= or =$f->get(...)= | Helpers never receive Frame objects — only scalar/arrayref values |
+| Access =BOARD= | Same reason — no engine context |
+| Write to external files or DB | Helpers are pure functions — no side effects |
+| Raise =die()= on missing input | Return =undef= or =(0, 0)= gracefully; the caller YAML rule decides the verdict |
+| Use =$$_, @{$_}= directly | Input values may be =undef= — always guard with =defined= |
+
+* Integration with chorus-audit-rules
+  :PROPERTIES:
+  :CATEGORY: Tooling
+  :COMPONENT: chorus-audit-rules
+  :END:
+
+=chorus-audit-rules= Phase 4 performs these checks on every =Helpers.pm=:
+
+| Check | Failure condition |
+|---|---|
+| **Prefix convention** | Helper name does not start with =agent_<slug>_= |
+| **Name collision** | Same function name exported by two or more agents |
+| **@EXPORT_OK ↔ build() sync** | A helper in =@EXPORT_OK= has no matching typeglob injection in =Agent/<Nom>.pm= |
+| **Unused helper** | A helper is injected but never called in any =.yml= ACTION block |
+
+Run after any =chorus-feed= enrichment that generates or modifies =Helpers.pm=:
+
+#+begin_src
+chorus-audit-rules <sandbox-name> --fix
+#+end_src
+
+* Cross-references
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :END:
+
+| Topic | Reference |
+|---|---|
+| Glob-aliasing mechanism (T2) | =templates.org § T2 — Agent/<Nom>.pm= |
+| Naming collision discovery | =pitfalls.org= — search =ENG-032= |
+| =eca__ask_user= in sub-agents | =pitfalls.org § eca__ask_user silently ignored= |
+| Helper collision detection | =chorus-audit-rules.md § Phase 4= |
+| UTF-8 encoding in Helpers | =pitfalls.org= — search =ENG-052= (implicit, via =use utf8=) |
+| ADR on YAML DSL | =decisions/ADR-022.org= |

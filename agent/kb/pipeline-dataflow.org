@@ -1,0 +1,263 @@
+#+TITLE: Chorus — Pipeline Data Contracts
+#+DATE: 2026-12-05
+#+PROPERTY: CATEGORY Architecture
+
+* Overview — Data flow
+  :PROPERTIES:
+  :CATEGORY: Architecture
+  :END:
+
+#+begin_example
+project.json
+    ↓  Feed.pm::load_projet()
+@Chorus::Frame objects  (%TYPED_FRAMES)
+    ↓  Expert.pm::run() → process()
+agent→loop()→applyrules()  (slots set via $f->set())
+    ↓  run.pl
+run-report-YYYYMMDD-HHMMSS.json
+    ↓  Webapp scanner (chorus.js scanFlatProject)
+Aperçu tab — run-report linked to explain-*.md / synthese-*.md
+#+end_example
+
+* project.json — input contract
+  :PROPERTIES:
+  :CATEGORY: DataContract
+  :COMPONENT: project.json
+  :END:
+
+** Canonical structure
+
+#+begin_src json
+{
+  "elements": [
+    {
+      "id":            "EL-001",
+      "type_element":  "logement",
+      "slot_a":        "valeur",
+      "slot_b":        42,
+
+      "_incomplet":       1,
+      "_a_confirmer":     1,
+      "expected_verdict": "CONFORME",
+      "_labels": { "slot_a": "Label métier affiché" },
+      "_audit": { "run": true, "gaps": 2, "partials": 1 }
+    }
+  ]
+}
+#+end_src
+
+** Slot classification
+
+| Slot type | Examples | Mandatory | Source |
+|---|---|---|---|
+| Targeting slot | =type_element= | ✅ Always | Project document |
+| Input slots | =surface_m2=, =date_creation= | Per =type_element= | Project document |
+| Computed slots | =statut_conformite=, =verdict_foo= | ❌ Set by rules | YAML ACTION |
+| Control flags | =_incomplet=, =_a_confirmer= | ❌ Optional | =chorus-audit-import= |
+| Test metadata | =expected_verdict= | ❌ Optional | =chorus-create-project= |
+| Display metadata | =_labels= | ❌ Optional | =chorus-import-project= |
+| Audit block | =_audit= | ❌ Optional | =chorus-audit-import= |
+
+** Key control flags
+
+*** =_incomplet: 1=
+Set by =chorus-audit-import= on partially extracted elements.
+Feed.pm **skips the =%SLOTS_REQUIS= validation** for these elements (ENG-039 guard).
+Rules fire partially or not at all — idempotence guards (=EXCEPTION: defined $f->{output}=)
+still protect from double-firing when sufficient data is present.
+
+*** =_a_confirmer: 1=
+Set by =chorus-import-project= when the thesaurus mapping is uncertain (⚠️ alignment).
+Propagated to =run-report.json= as =a_confirmer: true=.
+Displayed as ❓ in the webapp Aperçu tab.
+Does NOT affect rule firing — the element is processed normally.
+
+*** =expected_verdict=
+Set by =chorus-create-project= on test elements (=-OK-= → ="CONFORME"=, =-KO-= → ="NON_CONFORME"=).
+=run.pl= computes =n_discordances= by comparing this with the actual =statut_conformite=.
+=chorus-strengthen= reads =n_discordances= from =run-report.json= to classify gaps.
+
+*** =_audit=
+Opaque block written by =chorus-audit-import=. Not read by =run.pl= or any rule.
+Preserved verbatim through =chorus-import-project= re-imports (patch replay).
+
+*** =_labels=
+Display names for slots (source terminology from the project document).
+Used by =run.pl= to annotate the console output: =slot_a : valeur  ← «Label métier»=.
+Not used by any rule.
+
+* Feed.pm — Frame loading
+  :PROPERTIES:
+  :CATEGORY: DataContract
+  :COMPONENT: Feed.pm / Chorus::Frame
+  :END:
+
+=load_projet()= returns =@frames= — a list of =Chorus::Frame= objects.
+
+** What Feed.pm does
+1. Opens =project.json= and decodes JSON (=JSON->new->utf8->decode()= — raw bytes mode)
+2. For each =@elements= entry: creates =Chorus::Frame->new(%$elem)=
+3. Validates =%SLOTS_REQUIS= per =type_element= (skipped for =_incomplet= elements)
+4. Pass 2: resolves =*_ref= slots (string IDs → Frame objects via =$f->set()=)
+
+** What is NOT done in Feed.pm
+- No slot computation — all computed slots start as =undef=
+- No BOARD initialisation — BOARD is initialised by =loadRules()= (ENG-050 Axe B)
+- No =type_element= filtering — unknown types emit =warn + next= (not =die=)
+
+** =*_ref= pattern
+#+begin_src perl
+# In project.json
+{ "id": "W-01", "type_element": "work",    "owner_ref": "P-01" }
+{ "id": "P-01", "type_element": "person",  "name": "Alice" }
+
+# After Feed.pm Pass 2:
+# $work_frame->get('owner_ref')  → Chorus::Frame object for "P-01"
+# $work_frame->get('owner_ref')->get('name')  → "Alice"
+#+end_src
+⚠️ =*_ref= fields must NEVER be in =%SLOTS_REQUIS= — they are always optional.
+See =pitfalls.org § *_ref in %SLOTS_REQUIS=.
+
+* Chorus::Frame during pipeline execution
+  :PROPERTIES:
+  :CATEGORY: DataContract
+  :COMPONENT: Chorus::Frame
+  :END:
+
+After =Feed.pm= load, each Frame starts with:
+- All fields from =project.json= (input slots, control flags, metadata)
+- NO computed slots yet
+
+During =Expert::process()= / =Engine::loop()=:
+- Rules write computed slots via =$f->set('slot', value)= (updates =%REPOSITORY=)
+- Rules read inputs via =$f->{slot}= or =$f->get('slot')=
+- =_rule_trace= accumulates as an arrayref of ={ rule_id, corpus_ref }=
+- =BOARD= accumulates pipeline-level aggregates
+
+⚠️ =$f->{slot}= (direct hash read) is fast but does NOT consult =%REPOSITORY=.
+=$f->get('slot')= follows inheritance (=_ISA=) and evaluates =_NEEDED=.
+Only =$f->set('slot', val)= makes the slot visible to =fmatch()=.
+
+* run-report-YYYYMMDD-HHMMSS.json — output contract
+  :PROPERTIES:
+  :CATEGORY: DataContract
+  :COMPONENT: run.pl / webapp scanner
+  :END:
+
+** Location
+Written to =workspace/<entity>/reports/= (same directory as =project.json=).
+The webapp scanner (=chorus.js= §=scanFlatProject=) locates it via the =project_file= field.
+
+** Filename format — CRITICAL
+#+begin_src
+run-report-YYYYMMDD-HHMMSS.json
+            ↑        ↑
+            8 digits  6 digits — separated by ONE hyphen
+#+end_src
+
+The webapp scanner regex: =/-(\d{8}-\d{6})\.json$/=
+If the hyphen is missing, =ts= is =undefined= in the scanner → =explain_file= and
+=synthese_file= fields remain =null= → explain/synthese reports appear as detached
+entries in the Aperçu tab instead of icons on the run-report row (ENG-039).
+
+Siblings identified by the scanner via shared timestamp:
+- =explain-<slug>-YYYYMMDD-HHMMSS.md= → linked as 💡 icon
+- =synthese-<slug>-YYYYMMDD-HHMMSS.md= → linked as 📋 icon
+
+** Top-level fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| =generated_at= | ISO-8601 string | Run timestamp (=YYYY-MM-DDTHH:MM:SS=) — captured ONCE at launch |
+| =project_file= | path string | Absolute path to the =project.json= that was run |
+| =kb_fingerprint= | SHA-256 hex | Hash of all =rules/**/*.yml= at run time |
+| =pipeline_solved= | boolean | True if =Expert::process()= returned =1= (=BOARD->{SOLVED}=) |
+| =n_total= | int | Total element count |
+| =n_conforme= | int | Elements with =statut_conformite = CONFORME= |
+| =n_non_conforme= | int | Elements with =statut_conformite = NON_CONFORME= |
+| =n_non_traite= | int | Elements with no =statut_conformite= (unprocessed) |
+| =n_incertain= | int | Elements with =_a_confirmer: true= |
+| =n_discordances= | int | Elements where =expected_verdict ≠ actual verdict= |
+| =taux_conformite= | int (%) | =round(100 × n_conforme / n_total)= |
+| =elements= | array | Per-element detail (see below) |
+
+** Per-element fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| =id= | string | Element identifier from =project.json= |
+| =type_element= | string | Frame type |
+| =verdict= | string | =statut_conformite= (stringified) |
+| =a_confirmer= | boolean | Was =_a_confirmer: 1= set? |
+| =expected_verdict= | string? | From =chorus-create-project= (absent on real imports) |
+| =_rule_trace= | array? | =[{rule_id, corpus_ref}, ...]= — absent if no rule published it |
+| =(result slots)= | mixed | All slots from =@slots_resultat_display= that are defined |
+
+** =_rule_trace= encoding caveat
+Each =_rule_trace= entry is a blessed =Chorus::Frame= in memory (auto-promoted via =$f->set()=).
+=run.pl= MUST deep-copy to plain hashrefs before =JSON->encode=:
+#+begin_src perl
+_rule_trace => [ map { +{ rule_id => $_->{rule_id}, corpus_ref => $_->{corpus_ref} } }
+                     @{ $e->{_rule_trace} } ]
+#+end_src
+
+* Webapp scanner → run-report linking
+  :PROPERTIES:
+  :CATEGORY: DataContract
+  :COMPONENT: chorus.js / scanner.js
+  :END:
+
+| File naming pattern | Linked by | Webapp display |
+|---|---|---|
+| =run-report-YYYYMMDD-HHMMSS.json= | timestamp extraction | Base row in Aperçu |
+| =explain-<slug>-YYYYMMDD-HHMMSS.md= | shared timestamp | 💡 icon on run-report row |
+| =synthese-<slug>-YYYYMMDD-HHMMSS.md= | shared timestamp | 📋 icon on run-report row |
+| =.last-check-results.json= | always read | Perimedness indicator in Tests tab |
+| =.last-strengthen-report.json= | always read | Gap counts in Tests tab |
+
+Linking algorithm (=scanner.js=):
+1. Extract timestamp from =run-report= filename via =/-(\d{8}-\d{6})\.json$/=
+2. Build =explain_file= path: =explain-<sandbox>-<ts>.md= in same directory
+3. Build =synthese_file= path: =synthese-<sandbox>-<ts>.md= in same directory
+4. If the files exist: set =has_explain= / =has_synthese= to =true= on the run-report entry
+
+Fallback for compact timestamps (no hyphen, legacy files):
+=compact.slice(0,8) + '-' + compact.slice(8)= — added in ENG-039 scanner.js fix.
+
+* Key slot naming conventions
+  :PROPERTIES:
+  :CATEGORY: Convention
+  :END:
+
+| Slot | Convention | Example |
+|---|---|---|
+| Targeting slot | =type_element= | Always this exact name |
+| Final verdict | =statut_conformite= | The pipeline's terminal output slot |
+| Binary agent verdict | =besoin_<agent_slug>= | =besoin_securite_incendie= |
+| Non-conformity reason | =non_conformity_motif= | Webapp MOTIF column |
+| Traceability | =_rule_trace= | Arrayref of ={rule_id, corpus_ref}= |
+| Test marker | =expected_verdict= | ="CONFORME"= / ="NON_CONFORME"= |
+| Incompleteness flag | =_incomplet= | Integer 1 |
+| Uncertain mapping | =_a_confirmer= | Integer 1 |
+| Audit data | =_audit= | Opaque block from =chorus-audit-import= |
+
+** Slot naming for computed intermediate verdicts
+Intermediate verdict slots produced by an agent MUST be distinct per agent.
+Never reuse =statut_conformite= as an intermediate slot name — it is the reserved
+terminal slot read by =run.pl= for the compliance rate calculation.
+
+* Cross-references
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :END:
+
+| Topic | Reference |
+|---|---|
+| =%SLOTS_REQUIS= derivation | =templates.org § T1 — Feed.pm= |
+| =_incomplet= guard in Feed.pm | =pitfalls.org § _incomplet + required slot absent= |
+| =*_ref= optional constraint | =pitfalls.org § *_ref in %SLOTS_REQUIS= |
+| Timestamp format bug | =templates.org § T5= (ENG-039) |
+| =run-report= JSON encoding pitfall | =templates.org § T5 — _rule_trace encoding= |
+| =_rule_trace= pattern | =yaml-dsl-patterns.org § _rule_trace= |
+| =non_conformity_motif= pattern | =yaml-dsl-patterns.org § non_conformity_motif= |
+| Scanner.js implementation | =chorus-web/agent/kb/components.org= (webapp KB) |

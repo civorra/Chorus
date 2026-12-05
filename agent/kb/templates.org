@@ -1,0 +1,353 @@
+#+TITLE: Chorus — Pipeline Templates T1–T5
+#+DATE: 2026-12-05
+#+PROPERTY: CATEGORY Component
+
+* Overview — Template system
+  :PROPERTIES:
+  :CATEGORY: Component
+  :COMPONENT: chorus-templates.md / chorus-check
+  :END:
+
+Templates T1–T5 are code skeletons managed by =chorus-check= (Phases 2–5).
+They generate the Perl infrastructure for each sandbox.
+
+#+begin_example
+chorus-check Phase 2 → T1  → lib/<Namespace>/Feed.pm
+chorus-check Phase 3 → T2  → lib/<Namespace>/Agent/<Nom>.pm  (one per agent)
+                     → T3  → termination rule (addrule in last agent's build())
+chorus-check Phase 4 → T4  → lib/<Namespace>/Expert.pm
+chorus-check Phase 5 → T5  → run.pl
+#+end_example
+
+Each generated file embeds a version marker comment:
+#+begin_src perl
+# TEMPLATE: T1 v2026-11-14  (chorus-templates.md — do not edit this generated file)
+#+end_src
+
+⛔ **Never edit generated files directly** — overwritten at the next
+=chorus-check= run triggered by =.kb-hash= or =.template-hash= staleness.
+All fixes belong in =chorus-templates.md= (the template source).
+
+** Version tracking files
+
+| File | Tracks | Triggers regen when stale |
+|---|---|---|
+| =agent/.kb-hash= | SHA-256 of all =agent/*.org= + =rules/**/*.yml= | Yes — full infrastructure regeneration |
+| =agent/.template-hash= | SHA-256 of =chorus-templates.md= | Yes — full infrastructure regeneration |
+
+=.kb-hash= format (ENG-041 extended) — two sections separated by =# rules=:
+#+begin_src
+<sha256>  agent-foo.org       ← org section
+<sha256>  agent-bar.org
+# rules
+<sha256>  rules/agent-foo/R01-xxx.yml   ← rules section
+#+end_src
+Phase 0 uses the =# rules= marker to distinguish KB enrichment (normal) from
+YAML-only edits without =.org= update (desync — ⚠️ warning).
+
+* T1 — Feed.pm
+  :PROPERTIES:
+  :CATEGORY: Template
+  :COMPONENT: Feed.pm
+  :VERSION: v2026-11-14
+  :PHASE: chorus-check Phase 2
+  :END:
+
+** Purpose
+Loads =project.json= into =Chorus::Frame= objects. Returns =@frames= consumed
+by =run.pl= and injected into =Expert->run()=.
+
+** Key structure
+#+begin_src perl
+my %SLOTS_REQUIS = (
+    '<type1>' => [qw(type_element <slot_a> <slot_b>)],
+);
+
+sub load_projet {
+    # JSON decode → %elem loop → Chorus::Frame->new() → @frames
+    # Pass 2: *_ref resolution (string ID → Frame object via $f->set())
+}
+#+end_src
+
+** Critical variables derived by chorus-check Phase 1.5
+
+| Variable | Source | Rule |
+|---|---|---|
+| =%SLOTS_REQUIS= | YAML slot analysis (Phase 1.5) | Input slots = slots read in FIND =filtre=, never written by ACTION |
+| Namespace | =index.org= | Used in =package= declaration |
+| Agent targeting slot | KB org pos 1 targeting slot | Comment on the =type_element= check |
+
+** Critical guards — ENG-039 and ENG-056
+
+#+begin_src perl
+# ENG-056 — computed slots must NOT be in %SLOTS_REQUIS
+# A slot written by an ACTION ($f->set('slot', ...)) → not in SLOTS_REQUIS.
+# A slot only used in CONDITION/EXCEPTION → not in SLOTS_REQUIS either.
+# Only FIND filtre slots may appear here.
+
+# ENG-039 — _incomplet guard: skip die() for partially extracted elements
+unless ($elem->{_incomplet}) {
+    for my $slot (@$requis) {
+        die "Slot '$slot' missing for '$id'...\n" unless defined $elem->{$slot};
+    }
+}
+#+end_src
+
+Without the =_incomplet= guard: =chorus-check= enters an infinite loop on any
+=project.json= containing an =_incomplet: 1= element with missing required slots.
+
+** Pass 2 — =*_ref= resolution
+After loading all Frames, a second pass resolves =*_ref= slots (string ID → Frame):
+#+begin_src perl
+# Always use $f->set() — not $f->{slot} = ... — to keep %REPOSITORY consistent
+$f->set($slot_name, $frame_by_id{$val});
+#+end_src
+See =architecture.org § Pattern A — slot → Frame= and =pitfalls.org § *_ref in %SLOTS_REQUIS=.
+
+* T2 — Agent/<Nom>.pm
+  :PROPERTIES:
+  :CATEGORY: Template
+  :COMPONENT: Agent/<Nom>.pm
+  :VERSION: v2026-10-11
+  :PHASE: chorus-check Phase 3
+  :END:
+
+** Purpose
+Instantiates the =Chorus::Engine= for one agent, injects Helpers, loads YAML rules.
+One file per agent listed in =index.org=.
+
+** Key structure
+#+begin_src perl
+sub build {
+    # 1. Chorus::Engine->new(_IDENT => '<Nom>', _MAX_CYCLES => 200)
+    # 2. Typeglob injection (glob-aliasing) — before loadRules()
+    {
+        no strict 'refs';
+        *{'Chorus::Engine::agent_<slug>_fn'} = \&agent_<slug>_fn;
+    }
+    # 3. $agent->loadRules("$base/rules/<slug>")
+    # 4. Optional: $agent->reorder() / $agent->pause()
+    return $agent;
+}
+#+end_src
+
+⚠️ Typeglob injection **must come before** =loadRules()= — the helpers must exist
+in =Chorus::Engine= namespace when YAML eval happens.
+
+** Substitutions
+
+| Placeholder | Source in KB |
+|---|---|
+| =<Namespace>= | =index.org= (top-level namespace) |
+| =<Nom>= | =index.org= (agent CamelCase name) |
+| =<slug>= | =index.org= (agent slug, matches =rules/<slug>/= directory) |
+| =<helper1>, <helper2>= | =Helpers.pm @EXPORT_OK= (one typeglob entry per exported function) |
+
+** _MAX_CYCLES default
+Flat ceiling of 200 — empirically verified, NOT proportional to element/rule count.
+See T5 for the rationale (same reasoning applies here).
+
+* T3 — Termination rule
+  :PROPERTIES:
+  :CATEGORY: Template
+  :COMPONENT: Termination rule
+  :VERSION: v2026-10-11
+  :PHASE: chorus-check Phase 3 (injected into last agent's build())
+  :END:
+
+** Purpose
+=Expert::process()= terminates only on =BOARD->{SOLVED}=, =BOARD->{FAILED}=,
+or =_MAX_ITER= reached. It does **NOT** stop when no rules fire.
+Without an explicit termination rule every pipeline runs until =_MAX_ITER=.
+
+** Two equivalent patterns
+
+**Option A** (pure Perl =addrule= in the last agent's =build()=):
+#+begin_src perl
+$agent->addrule(
+    _ID    => 'global-termination',
+    _SCOPE => { e => sub { [ Chorus::Frame::fmatch(slot => '<last_output_slot>') ] } },
+    _APPLY => sub {
+        return unless $SELF->BOARD->{'<pipeline_done>'};
+        return if     $SELF->BOARD->{'pipeline_solved'};
+        $SELF->BOARD->{'pipeline_solved'} = 1;
+        $agent->solved();   # capture $agent in closure — NEVER $SELF->solved() here
+        return 1;
+    },
+);
+#+end_src
+
+**Option B** (YAML rule — =R99-global-termination.yml=):
+#+begin_src yaml
+RULE: global-termination
+FIND:
+  e:
+    attribut: <last_output_slot>
+CONDITION: |
+  $SELF->BOARD->{'<pipeline_done>'} &&
+  !$SELF->BOARD->{'pipeline_solved'}
+ACTION: |
+  $SELF->BOARD->{'pipeline_solved'} = 1;
+  $SELF->solved();
+  1
+#+end_src
+In YAML ACTION, =$SELF->solved()= works (=$SELF= is the engine). In pure Perl
+=addrule=, only =$agent->solved()= works (closure required) — see =components.org §Rule Frame=.
+
+* T4 — Expert.pm
+  :PROPERTIES:
+  :CATEGORY: Template
+  :COMPONENT: Expert.pm
+  :VERSION: v2026-10-11
+  :PHASE: chorus-check Phase 4
+  :END:
+
+** Purpose
+Instantiates =Chorus::Expert=, registers all agents in pipeline order, runs =process()=.
+
+** Key structure
+#+begin_src perl
+sub run {
+    my $a1 = <Namespace>::Agent::<Nom1>->build(base_dir => $base, max_cycles => $opts{max_cycles});
+    my $a2 = <Namespace>::Agent::<Nom2>->build(base_dir => $base, max_cycles => $opts{max_cycles});
+
+    my $xprt = Chorus::Expert->new();
+    # ⚠️ BUG: new() ignores all arguments — always set via direct assignment
+    $xprt->{_MAX_ITER} = $opts{max_iter} // 200;
+    $xprt->register($a1, $a2);     # pipeline order = #+PIPELINE_POS in index.org
+
+    return $xprt->process($opts{input} // {});
+}
+#+end_src
+
+** Known bug — Expert::new() ignores arguments
+=Chorus::Expert->new()= silently discards all constructor arguments.
+=_MAX_ITER= MUST be assigned via direct hash slot after =new()=:
+#+begin_src perl
+# ⛔ WRONG — silently ignored
+my $xprt = Chorus::Expert->new(_MAX_ITER => 50_000);
+
+# ✅ CORRECT
+my $xprt = Chorus::Expert->new();
+$xprt->{_MAX_ITER} = 200;
+#+end_src
+See =pitfalls.org § _MAX_ITER silently ignored= and =components.org § Chorus::Expert=.
+
+** Substitutions
+Agents listed in =#+PIPELINE_POS= order in =index.org=.
+Add one =use=, one =->build()=, and one =->register()= argument per agent.
+
+* T5 — run.pl
+  :PROPERTIES:
+  :CATEGORY: Template
+  :COMPONENT: run.pl
+  :VERSION: v2026-11-11
+  :PHASE: chorus-check Phase 5
+  :END:
+
+** Purpose
+Entry point for a compliance run. Loads the project JSON, runs the pipeline,
+outputs a text compliance report and writes =run-report-<TS>.json=.
+
+** Key outputs
+
+| Output | Location | Purpose |
+|---|---|---|
+| Text report (STDOUT) | console | Human-readable compliance summary |
+| =run-report-YYYYMMDD-HHMMSS.json= | =workspace/<entity>/reports/= | Webapp scanner + cross-run diff |
+
+** run-report JSON structure
+#+begin_src json
+{
+  "generated_at": "2026-12-05T14:30:00",
+  "project_file": "/path/to/project.json",
+  "kb_fingerprint": "<sha256>",
+  "pipeline_solved": true,
+  "n_total": 42, "n_conforme": 38, "n_non_conforme": 3,
+  "n_non_traite": 1, "n_incertain": 2, "n_discordances": 1,
+  "taux_conformite": 90,
+  "elements": [
+    {
+      "id": "EL-001", "type_element": "logement",
+      "verdict": "CONFORME", "a_confirmer": false,
+      "expected_verdict": "CONFORME",
+      "_rule_trace": [{"rule_id": "R01-xxx", "corpus_ref": "§1.2.3 — titre"}]
+    }
+  ]
+}
+#+end_src
+
+** Timestamp format — ENG-039 bug (scanner linking)
+The timestamp in the filename MUST be =YYYYMMDD-HHMMSS= (hyphen between date and time).
+The webapp scanner regex is =/-(\d{8}-\d{6})\.json$/= — without the hyphen,
+=explain-*.md= and =synthese-*.md= do not link to the run-report in the Aperçu tab.
+
+#+begin_src perl
+# ✅ CORRECT — capture at launch time, inject hyphen
+my $run_timestamp = strftime('%Y-%m-%d %H:%M:%S', localtime);   # captured once
+(my $ts = $run_timestamp) =~ s/[^0-9]//g;   # → '20261205143000'
+substr($ts, 8, 0) = '-';                      # → '20261205-143000'
+my $out_path = "$reports_dir/run-report-$ts.json";
+#+end_src
+
+⛔ Do NOT call =localtime()= again when writing the JSON — the second call drifts
+several seconds past the "Run at" header printed to console.
+
+** max_cycles / max_iter — flat ceiling rationale
+#+begin_src perl
+my $max_cycles = $ENV{CHORUS_MAX_CYCLES} // 200;
+my $max_iter   = $ENV{CHORUS_MAX_ITER}   // 200;
+#+end_src
+
+Flat ceiling of 200 — NOT proportional to N_frames × N_rules.
+The number of cycles needed to converge scales with bounded-wait retry depth
+(=MAX_WAIT_CYCLES= in aggregate rules, typically 5), not element count.
+A proportional formula causes multi-minute timeouts on non-converging pipelines.
+Override via env vars for sandboxes with deeper dependency chains.
+
+** _rule_trace encoding in JSON
+Each =_rule_trace= entry is a blessed =Chorus::Frame= (auto-promoted via =$f->set()=).
+=JSON->encode= dies on blessed hashrefs — must deep-copy to plain hashrefs before encoding:
+#+begin_src perl
+_rule_trace => [ map { +{ rule_id => $_->{rule_id}, corpus_ref => $_->{corpus_ref} } }
+                     @{ $e->{_rule_trace} } ]
+#+end_src
+
+** Environment overrides (CI / debugging)
+| Variable | Default | Purpose |
+|---|---|---|
+| =CHORUS_MAX_CYCLES= | 200 | Inner loop guard per agent (passed to =->build()=) |
+| =CHORUS_MAX_ITER= | 200 | Outer loop guard for =Expert->process()= |
+
+* Known bugs per template — quick reference
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :COMPONENT: chorus-templates.md
+  :END:
+
+| Template | Bug | ENG | Fix |
+|---|---|---|---|
+| T1 | =_incomplet + die()= → infinite loop in =chorus-check= | ENG-039 | Guard =unless ($elem->{_incomplet})= before SLOTS_REQUIS loop |
+| T1 | Computed slot in =%SLOTS_REQUIS= → =die()= at load time | ENG-056 | Phase 1.5 derivation only; never populate from KB org directly |
+| T2 | Typeglob injection after =loadRules()= → "Undefined subroutine" | — | Inject before =loadRules()= |
+| T2 | Helper name collision between agents | ENG-032 | =agent_<slug>_= prefix mandatory |
+| T4 | =Expert->new()= ignores =_MAX_ITER= | — | Always assign via =$xprt->{_MAX_ITER}= |
+| T5 | Timestamp without hyphen → scanner linking broken | ENG-039 | =substr($ts, 8, 0) = '-'= |
+| T5 | =localtime()= called twice → timestamp drift | — | Capture once at launch, reuse |
+| T5 | Blessed Frame in =_rule_trace= → =JSON->encode= crash | — | Deep-copy to plain hashrefs |
+| T5 | =map { key => val }= ambiguity in =%VERDICT_SLOT= | ENG-054 | Wrap in =do {}= or use =(+{})= |
+
+* Cross-references
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :END:
+
+| Topic | Reference |
+|---|---|
+| Helpers.pm glob-aliasing | =helpers-pm.org § Glob-aliasing= |
+| =_incomplet= guard detail | =pitfalls.org § _incomplet + required slot absent= |
+| =*_ref= in =%SLOTS_REQUIS= | =pitfalls.org § *_ref in %SLOTS_REQUIS= |
+| =Expert::new()= ignores args | =pitfalls.org § _MAX_ITER silently ignored= |
+| =BOARD->{SOLVED}= cleared | =pitfalls.org § BOARD->{SOLVED} cleared after process()= |
+| Inter-Frame Pattern A/B | =architecture.org § Inter-frame relations= |
+| =chorus-check= Phase 1.5 | =chorus-check.md § Phase 1.5= (slot derivation) |

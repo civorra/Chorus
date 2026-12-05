@@ -1,0 +1,369 @@
+#+TITLE: Chorus — YAML DSL Canonical Patterns
+#+DATE: 2026-12-05
+#+PROPERTY: CATEGORY Pattern
+
+* Overview
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :END:
+
+This file centralises the **canonical patterns** for writing Chorus YAML rules.
+It is a quick-reference companion to =chorus-engine-yaml.md= (full specification)
+and =pitfalls.org= (failure modes). Patterns here are battle-tested and mandatory.
+
+Rule compilation pipeline:
+#+begin_example
+YAML file  →  loadRules()  →  codeRule()  →  eval
+  FIND     →  setScope()   →  fmatch() call
+  filtre   →  setFilter()  →  grep { ... AND ... }  (implicit AND)
+  CONDITION→  setCondition()→  or-join                (implicit OR on list)
+  EXCEPTION→  setException()→  return if ...
+  ACTION   →  setEffect()  →  _APPLY coderef
+#+end_example
+
+* CONDITION — implicit OR on list items
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :ADR:      ADR-002
+  :END:
+
+A YAML list under =CONDITION:= is joined with =or= — the rule fires if **any one**
+condition is true.
+
+#+begin_src yaml
+# ⛔ WRONG — interpreted as OR, not AND
+CONDITION:
+  - "$f->{type_element} eq 'logement'"
+  - "defined $f->{surface_m2}"
+
+# ✅ CORRECT — AND logic requires a single string
+CONDITION: "($f->{type_element}//'') eq 'logement' && defined $f->{surface_m2}"
+#+end_src
+
+For multi-line AND logic, use =do {}= (see § =do{}= wrapping below).
+
+* CONDITION — do{} wrapping for multi-line blocks (ENG-051)
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :ENG: ENG-051
+  :SEVERITY: Compilation error without |
+  :END:
+
+A multi-statement CONDITION must use =|= (literal block scalar) AND wrap the
+expression in =do {}=. Without =|=, YAML treats newlines as list items → implicit OR.
+
+#+begin_src yaml
+# ⛔ WRONG — no literal block → YAML parses as list → OR semantics
+CONDITION:
+  my $x = $f->{slot_a};
+  $x && $x > 10
+
+# ✅ CORRECT — literal block + do{} wrapper
+CONDITION: |
+  do {
+    my $x = $f->{slot_a};
+    $x && $x > 10
+  }
+#+end_src
+
+The =do {}= ensures the block is a single expression returning the value of its
+last statement.
+
+* filtre — always a quoted Perl string (ENG-050 / FILTRE-SEQUENCE-LITERAL)
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :ENG: ENG-050
+  :SEVERITY: Critical — silent, all Frames pass through
+  :END:
+
+=filtre:= under =CHERCHER/FIND= must be a Perl expression operating on =$_=.
+A YAML sequence of bare values generates a truthy constant — the filter is inoperative.
+
+#+begin_src yaml
+# ⛔ WRONG — YAML sequence of barewords → arrayref → always truthy
+CHERCHER:
+  ce:
+    attribut: type_element
+    filtre:
+      - cheminement_ext
+      - cheminement_int
+
+# ✅ CORRECT — single regex expression
+CHERCHER:
+  ce:
+    attribut: type_element
+    filtre: '$_->{type_element} =~ /^(cheminement_ext|cheminement_int)$/'
+
+# ✅ CORRECT — multiple Perl expressions (implicit AND between items)
+CHERCHER:
+  ce:
+    attribut: type_element
+    filtre:
+      - '$_->{type_element} =~ /^cheminement/'
+      - 'defined $_->{largeur_m}'
+#+end_src
+
+Opposite semantics from =CONDITION=: =filtre:= list → AND; =CONDITION:= list → OR.
+=loadRules()= emits a =FILTRE-SEQUENCE-LITERAL= warning when it detects a bare-value sequence.
+
+* filtre vs CONDITION — AND/OR asymmetry
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :ADR:      ADR-002
+  :END:
+
+| Keyword | List semantics | Purpose |
+|---|---|---|
+| =CONDITION:= list | Implicit **OR** | Broad pattern match (at least one variant applies) |
+| =filtre:= list | Implicit **AND** | Restrictive scope pre-filter (all constraints must hold) |
+
+This asymmetry is intentional (ADR-002): =CONDITION= catches variants; =filtre= restricts.
+
+* EXCEPTION — guard on the output slot, not the input slot
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :SEVERITY: Silent infinite re-fire if output slot not written in all branches
+  :END:
+
+=EXCEPTION: defined $f->{slot}= is used as an idempotence guard.
+The guarded =slot= must be the **output slot written by the ACTION**, not an input slot.
+
+#+begin_src yaml
+# ⛔ WRONG — guards on input slot
+EXCEPTION: defined $f->{slot_entree}
+
+# ✅ CORRECT — guards on output slot
+EXCEPTION: defined $f->{verdict_foo}
+ACTION: |
+  # ... all branches MUST write verdict_foo
+  $f->set('verdict_foo', 'CONFORME');
+  1
+#+end_src
+
+If a branch uses =return 0= without writing the output slot, the EXCEPTION remains
+false → the rule re-fires every cycle until =_MAX_ITER= (ENG-039 pitfall).
+
+#+begin_src yaml
+# ⛔ WRONG — return 0 leaves EXCEPTION false → infinite re-fire
+ACTION: |
+  if (defined $author_death) {
+    $f->set('protection_status', 'CONFORME');
+    return 1;
+  } else {
+    return 0;   # ← infinite loop
+  }
+
+# ✅ CORRECT — all branches write the output slot
+ACTION: |
+  if (defined $author_death) {
+    $f->set('protection_status', 'CONFORME');
+    return 1;
+  } else {
+    $f->set('protection_status', '_a_confirmer');
+    $f->set('non_conformity_motif', 'Missing: author_death_year');
+    return 1;
+  }
+#+end_src
+
+* BOARD guard — mandatory null-check before access (ENG-050)
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :ENG: ENG-050
+  :SEVERITY: Potential crash on first agent first cycle
+  :END:
+
+=$SELF->BOARD= returns =undef= until any agent has published a slot.
+Accessing =$SELF->BOARD->{key}= without a guard crashes with
+"Can't use an undefined value as a HASH reference".
+
+Since ENG-050 Axe B, =BOARD= is initialised to ={}= in =loadRules()= —
+the crash only occurs if =BOARD= is accessed before =loadRules()= completes,
+but guard patterns remain mandatory for defensive coding.
+
+#+begin_src yaml
+# In EXCEPTION / CONDITION
+EXCEPTION: '($SELF->BOARD && defined $SELF->BOARD->{verdict_ok})'
+
+# In ACTION
+ACTION: |
+  my $b     = $SELF->BOARD // {};
+  my $liste = $b->{classements_resolus} // [];
+  1
+#+end_src
+
+* Boolean slot convention (ENG-080)
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :ENG: ENG-080
+  :SEVERITY: Silent mismatch between project JSON values and rule tests
+  :END:
+
+Boolean slots may hold any of: =1=, =oui=, =true=, =yes= (case-insensitive).
+Never test with =eq '1'= alone — project JSONs produced by different tools
+may use any of these values.
+
+#+begin_src yaml
+# ⛔ WRONG — misses 'oui', 'true', 'yes' values from project JSONs
+CONDITION: "$f->{est_commercial} eq '1'"
+
+# ✅ CORRECT — canonical boolean test
+CONDITION: "($f->{est_commercial} // '') =~ /^(1|oui|true|yes)$/i"
+
+# ✅ CORRECT — negative test
+CONDITION: "!(($f->{est_commercial} // '') =~ /^(1|oui|true|yes)$/i)"
+#+end_src
+
+Applied consistently in both =CONDITION= and =filtre= contexts.
+
+* non_conformity_motif — mandatory on negative branches (ADR-023)
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :ADR:      ADR-023
+  :SEVERITY: Silent — webapp MOTIF column appears empty
+  :END:
+
+Every rule that may produce a =NON_CONFORME= or =_a_confirmer= verdict MUST
+write =non_conformity_motif=. The webapp =elementMotif()= function reads this slot.
+
+#+begin_src yaml
+# ⛔ WRONG — no motif on the negative branch
+ACTION: |
+  if ($surface >= $seuil_min) {
+    $f->set('verdict_surface', 'CONFORME');
+  } else {
+    $f->set('verdict_surface', 'NON_CONFORME');
+    # ← MOTIF column is empty in the webapp
+  }
+  return 1;
+
+# ✅ CORRECT
+ACTION: |
+  if ($surface >= $seuil_min) {
+    $f->set('verdict_surface', 'CONFORME');
+  } else {
+    $f->set('verdict_surface', 'NON_CONFORME');
+    $f->set('non_conformity_motif',
+        sprintf("Surface %.1f m² < %.1f m² requis (§X.Y.Z)", $surface, $seuil_min));
+  }
+  return 1;
+#+end_src
+
+=non_conformity_motif= should include the numeric values and normative reference
+to make the webapp report self-explanatory without opening the corpus.
+
+* _rule_trace — traceability, anti-doublon guard (ADR-023, ENG-039)
+  :PROPERTIES:
+  :CATEGORY: Pattern
+  :ADR:      ADR-023
+  :ENG: ENG-039
+  :END:
+
+Every rule that fires MUST push an entry onto =_rule_trace= in its ACTION.
+The entry connects the verdict to its normative source for the =chorus-check --explain= report.
+
+#+begin_src yaml
+ACTION: |
+  # ... business logic ...
+  my $trace = $f->{_rule_trace} // [];
+  # Anti-doublon guard (ENG-039) — prevents duplicate entries on re-fire
+  unless (grep { $_->{rule_id} eq 'R05-nom-regle' } @$trace) {
+    push @$trace, {
+      rule_id    => 'R05-nom-regle',
+      corpus_ref => '§1.2.3 — Titre de l\'article concerné',
+    };
+    $f->set('_rule_trace', $trace);
+  }
+  1
+#+end_src
+
+Without the anti-doublon guard: each cycle adds a duplicate entry if the rule
+re-fires (e.g. because the EXCEPTION slot was not written — ENG-039 Bug 3).
+
+** Aggregation rules
+Aggregation rules (which collect verdicts from child Frames, not corpus articles)
+should mark their =corpus_ref= distinctly:
+#+begin_src yaml
+corpus_ref => '(agrégation — R05 + R06 + R07)',
+#+end_src
+The =run.pl= display filter skips entries matching =/\(agr[ée]gation\b/i= to avoid
+cluttering the normative reference column.
+
+* $SELF in ACTION — always the engine
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :ADR:      ADR-005
+  :END:
+
+Inside a YAML =ACTION= block, =$SELF= always points to the **engine instance**,
+regardless of which Frame is in scope via =FIND=.
+
+#+begin_src yaml
+ACTION: |
+  # ✅ CORRECT — engine methods
+  $SELF->solved()   # terminates the pipeline
+  $SELF->BOARD      # accesses the shared BOARD
+
+  # ✅ CORRECT — Frame access via the FIND variable
+  $f->set('slot', $val)   # $f is the Frame from FIND
+  $f->get('other_slot')
+
+  # ⛔ WRONG — $SELF is NOT the Frame
+  $SELF->set('slot', $val)  # no-op or crash
+  $SELF->{slot}             # engine slot, not the Frame's slot
+#+end_src
+
+This is guaranteed since v2.01 (=_APPLY= called as plain coderef, not Frame dispatch).
+See =pitfalls.org § _APPLY called as coderef= and =components.org § Rule Frame structure=.
+
+* PREMISES — only for reorder(), completely inert otherwise (ADR-001)
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :ADR:      ADR-001
+  :SEVERITY: Surprising — silent no-op
+  :END:
+
+=PREMISSES:= / =PREMISES:= in YAML compiles to =_PREMISSES= metadata on the rule Frame.
+=applyrules()= **ignores it entirely**. It is only readable by a comparator passed
+to =$agent->reorder()=.
+
+#+begin_src yaml
+# PREMISES acts only as a boolean tag for reorder() — not a trigger condition
+PREMISES:
+  prioritaire: 'Y'
+  groupe: 'validation_finale'
+#+end_src
+
+For prerequisite logic (rule must only fire after another rule), use =EXCEPTION:= or =CONDITION:=.
+See =pitfalls.org § _PREMISSES declared in YAML but ignored= and ADR-001.
+
+* Quick reference — patterns by symptom
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :END:
+
+| Symptom | Root cause | Fix |
+|---|---|---|
+| Rule fires on wrong Frame types | =filtre:= YAML sequence (barewords) | Use quoted Perl string |
+| Rule fires on all Frames | =filtre:= always truthy | Same |
+| AND logic needed in CONDITION | CONDITION list → OR | Single string with =&&= or =do {}= |
+| Rule re-fires every cycle | =return 0= without writing output slot | Write output slot in all branches |
+| Webapp MOTIF column empty | Missing =non_conformity_motif= | Add to all NON_CONFORME branches |
+| Duplicate _rule_trace entries | No anti-doublon guard | Add =unless (grep { ... } @$trace)= |
+| Crash: "Can't use undef as HASH ref" | BOARD accessed without null-check | Wrap in =($SELF->BOARD && ...)= |
+| Boolean test misses 'oui'/'true' | =eq '1'= only | Use =/^(1|oui|true|yes)$/i= |
+| PREMISES has no effect at runtime | =applyrules()= ignores =_PREMISSES= | Move logic to CONDITION/EXCEPTION |
+| Multi-line CONDITION acts as OR | No =do {}= wrapper | Wrap in =do { ... }= with =|= block |
+
+* Cross-references
+  :PROPERTIES:
+  :CATEGORY: Reference
+  :END:
+
+| Topic | Reference |
+|---|---|
+| Full YAML DSL specification | =chorus-engine-yaml.md= |
+| pitfalls with code examples | =pitfalls.org= |
+| CONDITION/filtre semantics | =components.org § YAML → Perl compilation= |
+| =_rule_trace= template | =chorus-engine-yaml.md § Rule Documentation Standard= |
+| ADR on DSL design | =decisions/ADR-001.org= (PREMISES) · =ADR-002.org= (OR/AND) · =ADR-005.org= ($SELF) |
+| =chorus-audit-rules= checks | =chorus-audit-rules.md § Phase 3= (pitfalls scan) |
