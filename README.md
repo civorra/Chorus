@@ -4,6 +4,10 @@
 [![Perl](https://img.shields.io/badge/perl-5.006%2B-blue)](https://www.perl.org/)
 [![License](https://img.shields.io/badge/license-Artistic--2.0-green)](LICENSE)
 
+> **Pour la webapp (interface navigateur)** → [chorus-web sur GitHub](https://github.com/civorra/chorus-web)
+> ([`QUICKSTART.md`](https://github.com/civorra/chorus-web/blob/devel/QUICKSTART.md)).
+> Ce README couvre le moteur Perl seul.
+
 > Chorus is a Perl inference engine that turns a normative corpus into a
 > conformity-checking pipeline. An AI agent builds the knowledge base; the
 > engine executes it deterministically and traceably — no LLM, no network,
