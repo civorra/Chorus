@@ -1,5 +1,12 @@
 # Installation & runtime environment
 
+> **Looking for the web interface?**
+> → [chorus-web](https://github.com/civorra/chorus-web) —
+> [`QUICKSTART.md`](https://github.com/civorra/chorus-web/blob/devel/QUICKSTART.md)
+> (Docker, 4 steps).
+>
+> This document covers **Perl engine installation only** (no webapp).
+
 ## Installing Chorus
 
 Chorus is installed from source, via git. There is no other distribution

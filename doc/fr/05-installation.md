@@ -1,5 +1,12 @@
 # Installation & environnement d'exécution
 
+> **Vous cherchez la webapp (interface navigateur) ?**
+> → [chorus-web](https://github.com/civorra/chorus-web) —
+> [`QUICKSTART.md`](https://github.com/civorra/chorus-web/blob/devel/QUICKSTART.md)
+> (Docker, 4 étapes).
+>
+> Ce document couvre l'installation du **moteur Perl seul** (sans webapp).
+
 ## Installer Chorus
 
 Chorus s'installe depuis les sources, via git. Il n'existe pas d'autre canal
