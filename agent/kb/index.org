@@ -1,0 +1,214 @@
+#+TITLE: Chorus — ECA KB Index
+#+DATE: 2026-12-06
+#+PROPERTY: CATEGORY Index
+
+* Périmètre et usage
+  :PROPERTIES:
+  :CATEGORY: Meta
+  :END:
+
+Ce répertoire contient la **KB ECA** sur les internals de =Chorus::*= —
+documentation de session destinée à ECA pour accélérer le travail de
+développement sur les skills et le moteur Perl.
+
+⛔ **Règles strictes :**
+- Ces fichiers ne sont *jamais* chargés depuis un skill (les skills sont autonomes).
+- Lire les fichiers pertinents *avant* toute modification de =lib/Chorus/*.pm=,
+  =chorus-templates.md=, ou d'un skill générateur de YAML / =Helpers.pm=.
+- Mettre à jour les fichiers concernés *dans la même session* que le changement
+  qui les rend obsolètes (voir matrice §4 ci-dessous).
+- Committer =agent/kb/= en même temps que le changement source (ou juste après).
+
+* Fichiers — rôle et contenu
+  :PROPERTIES:
+  :CATEGORY: Index
+  :END:
+
+** architecture.org
+   :PROPERTIES:
+   :READS_BEFORE: lib/Chorus/Engine.pm · lib/Chorus/Expert.pm · toute décision transversale
+   :END:
+
+Vue d'ensemble du moteur : deux phases A (Build, supervisée par LLM) et B
+(Execution, 100 % déterministe sans LLM). Contient :
+- ==$ENGINE== prototype Frame partagé
+- Flux d'inférence forward-chaining (=loop()= / =applyrules()= / fixpoint)
+- Contrats d'interface =Expert= / =Engine= / =Frame=
+- Points d'extension documentés
+
+** components.org
+   :PROPERTIES:
+   :READS_BEFORE: lib/Chorus/Frame.pm · lib/Chorus/Engine.pm · lib/Chorus/Expert.pm
+   :END:
+
+Référence des internals des 3 composants CPAN :
+
+| Composant | Contenu documenté |
+|---|---|
+| =Chorus::Frame= | Registres globaux (=%FMAP=, =%REPOSITORY=, =%INSTANCES=), slots spéciaux (=_KEY=, =_ISA=, =_DEFAULT=…), =fmatch()=, =get()=, héritage |
+| =Chorus::Engine= | =addrule()=, =loop()=, =applyrules()=, =BOARD=, glob-aliasing Helpers, collision risk |
+| =Chorus::Expert= | =new()= / =process()= / =run()=, =BOARD->{SOLVED/FAILED}=, isolation par sandbox |
+
+** pitfalls.org
+   :PROPERTIES:
+   :READS_BEFORE: tout travail sur lib/ · écriture/modification d'une règle YAML
+   :END:
+
+Catalogue des pièges connus, chacun avec sévérité, composant, version de fix
+et exemple. Couvre notamment :
+- =_APPLY= coderef vs dispatch Frame (=SEVERITY: Critical=, fixé v2.01)
+- =filtre= YAML-séquence vs YAML-mapping (silent no-op)
+- =PREMISSES= avec expressions Perl (=ENG-047= — verdict silencieusement faux)
+- Init =BOARD= manquante (worst-verdict pattern)
+- =map { key => val }= ambigu dans =run.pl=
+- Glob-aliasing collision Helpers (=ENG-032=)
+- Convention booléenne =~/^(1|oui|true|yes)$/i= (=ENG-080=)
+
+Relations : ← référencé par =yaml-dsl-patterns.org= (property =:ADR:=) et
+=decisions/ADR-index.org= (colonne ENG).
+
+** templates.org
+   :PROPERTIES:
+   :READS_BEFORE: chorus-templates.md · tout fichier généré (Feed.pm · run.pl · Agent/*.pm · Expert.pm)
+   :END:
+
+Documentation des templates T1–T5 gérés par =chorus-check= (Phases 2–5) :
+
+| Template | Fichier généré | Phase |
+|---|---|---|
+| T1 | =lib/<NS>/Feed.pm= | 2 |
+| T2 | =lib/<NS>/Agent/<Nom>.pm= | 3 |
+| T3 | règle TERMINAL (dans T2) | 3 |
+| T4 | =lib/<NS>/Expert.pm= | 4 |
+| T5 | =run.pl= | 5 |
+
+Inclut les guards Phase 1.5 (=%SLOTS_REQUIS=, =_incomplet=, =_ISA= pattern B),
+le format timestamp run-report =YYYYMMDD-HHMMSS=, et les pitfalls de génération.
+
+** pipeline-dataflow.org
+   :PROPERTIES:
+   :READS_BEFORE: chorus-check · chorus-strengthen · chorus-complete-report · scanner webapp
+   :END:
+
+Contrats de données bout-en-bout :
+
+#+begin_example
+project.json → Feed.pm::load_projet() → @Frame objects
+             → Expert.pm::run()       → agent loop / applyrules()
+             → run.pl                 → run-report-YYYYMMDD-HHMMSS.json
+             → webapp scanner         → onglet Aperçu (explain-* / synthese-*)
+#+end_example
+
+Documente les champs canoniques de =project.json=, la structure de
+=run-report-*.json=, le contrat de nommage des fichiers
+(=explain-= / =synthese-= / =run-report-= / =.last-check-results.json=),
+et la convention de nommage du scanner webapp.
+
+** helpers-pm.org
+   :PROPERTIES:
+   :READS_BEFORE: chorus-feed (Phase 5 Helpers) · toute collision de nommage Helper
+   :END:
+
+Architecture et patterns de =Helpers.pm= :
+- Ce qui appartient dans Helpers (logique Perl complexe) vs YAML (comparaisons simples)
+- Conventions de nommage (préfixe par agent pour éviter les collisions glob-alias)
+- Pattern d'injection dans =build()= (template T2)
+- Règle : jamais modifié manuellement entre sessions =chorus-feed=
+
+** yaml-dsl-patterns.org
+   :PROPERTIES:
+   :READS_BEFORE: écriture ou modification d'une règle YAML
+   :END:
+
+Patterns canoniques battle-tested pour le DSL YAML Chorus :
+- =CONDITION= (OR implicite sur liste) vs =filtre= (AND implicite)
+- =filtre= obligatoirement string scalaire (jamais séquence YAML)
+- =do {}= wrapping obligatoire pour =CONDITION= multi-instructions
+- Pattern =worst-verdict BOARD= avec init =!defined=
+- =non_conformity_motif= obligatoire sur toute branche NON_CONFORME
+- =_rule_trace= obligatoire dans chaque =ACTION=
+- Booléens : pattern =~= /^(1|oui|true|yes)$/i=
+
+Companion de =chorus-engine-yaml.md= (spécification complète) et de
+=pitfalls.org= (modes d'échec).
+
+** timeout-strategies.md
+   :PROPERTIES:
+   :READS_BEFORE: opérations multi-artefacts · spawn de sous-agents
+   :END:
+
+Stratégies anti-=java.net.ConnectException= :
+- Limites par type d'opération (1 fichier > 80 lignes, 2 YAML max, etc.)
+- Stratégie 1 : sous-agents (=eca__spawn_agent=) — quand et comment
+- Stratégie 2 : chunking séquentiel dans l'agent principal
+- Stratégie 3 : =--batch-seq= pour =chorus-create-project=
+
+** decisions/ — ADR
+   :PROPERTIES:
+   :READS_BEFORE: décision architecturale à prendre ou à référencer
+   :END:
+
+25 ADR (ADR-001 → ADR-025), 21 acceptées, 4 proposées.
+
+→ Index complet : [[file:decisions/ADR-index.org][decisions/ADR-index.org]]
+
+Domaines couverts : DSL YAML, moteur d'inférence, pipeline, skills, CPAN.
+
+* Relations entre fichiers
+  :PROPERTIES:
+  :CATEGORY: Meta
+  :END:
+
+#+begin_example
+architecture.org ──► components.org       (détail des composants)
+                 ──► pipeline-dataflow.org (flux de données)
+                 ──► decisions/ADR-*.org  (décisions transversales)
+
+components.org   ──► pitfalls.org         (pièges par composant)
+                 ──► helpers-pm.org       (Helpers = extension Engine)
+
+templates.org    ──► pipeline-dataflow.org (formats run-report, nommage)
+                 ──► components.org        (Feed.pm / Expert.pm internals)
+
+yaml-dsl-patterns.org ──► pitfalls.org    (modes d'échec des patterns)
+                      ──► decisions/ADR-* (ADR-001, ADR-002, ADR-005…)
+
+helpers-pm.org   ──► pitfalls.org         (collision glob-alias, ENG-032)
+
+timeout-strategies.md ◄── AGENTS.md      (limites reprises dans §Incremental generation)
+#+end_example
+
+* Matrice de mise à jour
+  :PROPERTIES:
+  :CATEGORY: Meta
+  :END:
+
+| Événement déclencheur | Fichier(s) à mettre à jour |
+|---|---|
+| =lib/Chorus/Engine.pm= modifié | =components.org= · =architecture.org= |
+| =lib/Chorus/Frame.pm= modifié | =components.org= · =pitfalls.org= |
+| =lib/Chorus/Expert.pm= modifié | =components.org= · =architecture.org= |
+| Nouveau pitfall découvert | =pitfalls.org= |
+| =chorus-templates.md= modifié (guard ajouté, bug corrigé) | =templates.org= |
+| Format =run.pl= modifié (nouveau champ, format timestamp) | =pipeline-dataflow.org= · =templates.org= |
+| Convention nommage scanner webapp modifiée | =pipeline-dataflow.org= |
+| Collision / convention nommage =Helpers.pm= | =helpers-pm.org= |
+| Nouveau pattern ou pitfall DSL YAML | =yaml-dsl-patterns.org= · =pitfalls.org= |
+| Nouvelle décision architecturale acceptée | =decisions/ADR-NNN.org= · =decisions/ADR-index.org= |
+| Logique dérivation slots Phase 1.5 modifiée | =templates.org= (§ T1 SLOTS_REQUIS) |
+
+* Trigger ECA
+  :PROPERTIES:
+  :CATEGORY: Meta
+  :END:
+
+Ce fichier est chargé via =eca__read_file= en début de session avant tout
+travail sur les internals du moteur :
+
+#+begin_src
+eca__read_file /home/civ/Chorus/engine/agent/kb/index.org
+#+end_src
+
+Puis charger sélectivement les fichiers pertinents selon la matrice §4.
+Ne jamais charger l'ensemble du répertoire sans raison — chaque fichier
+est dense et coûteux en contexte.
