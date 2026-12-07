@@ -84,6 +84,7 @@ Identify which `type_element` values the KB supports vs. which are present in th
 
 ```
 # 1 appel MCP par agent (ou 1 appel chorus_slot_registry pour tous les agents)
+# Header ENG-097 : X-Chorus-Client: eca-skill-chorus-audit-import
 KB_TYPES = set()
 for each agent_slug in agent_slugs:
     kb_data = chorus_kb_agent_slots(sandbox, agent=agent_slug)

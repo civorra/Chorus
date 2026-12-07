@@ -106,6 +106,7 @@ Confirm:
 
 ```
 # a) Agent list + slot dict + frame catalogue pour tous les agents (ENG-090)
+# Header ENG-097 : X-Chorus-Client: eca-skill-chorus-stress
 kb_all = chorus_kb_all_agents(sandbox)
 agent_slugs = kb_all.agents          # ordered list of slugs
 

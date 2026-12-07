@@ -257,6 +257,7 @@ The result feeds directly into `%SLOTS_REQUIS` in Phase 2.
 
 ```
 # 1 appel MCP ciblé → section Slots de ciblage de l'agent 1
+# Header ENG-097 : X-Chorus-Client: eca-skill-chorus-check
 kb_agent1 = chorus_kb_agent_slots(sandbox, agent=agent_at_pos_1)
 # kb_agent1.slots contient les slots de ciblage (préfixés besoin_*/est_*/_AFTER, etc.)
 # Fallback : eca__read_file($SANDBOX/agent/chorus/<slug>.org) § Slots de ciblage

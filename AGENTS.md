@@ -286,6 +286,15 @@ ne peut pas rester `pending` ou être sautée.
 > Load every Chorus skill directly via `eca__read_file` on its absolute path under
 > `$ENGINE/agent/skills/` — this is the only supported loading path, not a fallback.
 
+> **Convention MCP — `X-Chorus-Client` (ENG-097):**
+> Every skill that calls a MCP tool **must** include the header
+> `X-Chorus-Client: eca-skill-<trigger-name>` to enable per-skill attribution in
+> `mcp/logs/`. The `<trigger-name>` is the first word of the skill's trigger
+> (e.g. `chorus-import-project`, `chorus-audit-rules`, `chorus-stress`).
+> This is a **zero-risk observability convention** — the MCP server never branches
+> on this header; omitting it degrades only log attribution (consumer falls back to
+> `Java-http-client`), never correctness.
+
 > **Agent per trigger:** the *Agent* column indicates the ECA agent to use.
 > `code` = claude-sonnet-4-6 / `medium` — édition standard.
 > `fast` = claude-haiku-4-5 / `medium` — consultation/lecture seule.

@@ -157,6 +157,7 @@ puis relancer la commande.
 >
 > Les outils MCP sont appelés via ECA directement (outils déclarés dans `eca-config.json § mcpServers`).
 > Les écritures Niveau 2 JSON (`.thesaurus.json`) restent via `eca__write_file` (hors whitelist MCP).
+> **Header obligatoire (ENG-097) :** `X-Chorus-Client: eca-skill-chorus-import-project` sur tout appel MCP.
 >
 > **ENG-088 — Lazy loading via MCP (remplace `eca__read_file(<slug>.org)`) :**
 > - Phase 3 — avant d'aligner un terme sur un agent slug, appeler d'abord `chorus_kb_aliases(sandbox, slug, T)`

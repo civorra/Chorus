@@ -116,6 +116,7 @@ Read `$SANDBOX/agent/chorus/index.org`:
 **ENG-090 — 1 appel MCP remplace N `eca__read_file(<slug>.org)` :**
 
 ```
+# Header ENG-097 : X-Chorus-Client: eca-skill-chorus-create-project
 kb_all = chorus_kb_all_agents(sandbox)
 # Retourne en 1 appel :
 #   kb_all.agents              → liste des agents (slugs)

@@ -56,6 +56,7 @@ Collect:
 **ENG-093 — Pré-chargement MCP (remplace lecture .org pour données tabulaires) :**
 ```
 # 1 appel MCP par agent — données tabulaires uniquement
+# Header ENG-097 : X-Chorus-Client: eca-skill-chorus-audit-rules
 kb_cache[slug]       = chorus_kb_agent_slots(sandbox, agent=slug)
 catalog_cache[slug]  = chorus_kb_rule_catalog(sandbox, agent=slug)
 # Fallback : eca__read_file(<slug>.org) si MCP indisponible

@@ -46,7 +46,7 @@ ENGINE  = $ENGINE   (this repository root)
 **Agent slugs — MCP first, then fallback:**
 
 ```
-# MCP (tabulaire — ENG-087/088)
+# MCP (tabulaire — ENG-087/088) · Header ENG-097 : X-Chorus-Client: eca-skill-chorus-kb-maintenance
 registry   = chorus_slot_registry(sandbox)
 agent_slugs = registry.agents          # list of <slug> strings
 
