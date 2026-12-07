@@ -43,8 +43,22 @@ SANDBOX = $SANDBOXES/<sandbox-name>/
 ENGINE  = $ENGINE   (this repository root)
 ```
 
-Read `$SANDBOX/agent/chorus/index.org` → namespace, agent slugs, pipeline order,
-list of expected `.org` files and `rules/<slug>/` directories.
+**Agent slugs — MCP first, then fallback:**
+
+```
+# MCP (tabulaire — ENG-087/088)
+registry   = chorus_slot_registry(sandbox)
+agent_slugs = registry.agents          # list of <slug> strings
+
+# Fallback si MCP indisponible
+# eca__read_file($SANDBOX/agent/chorus/index.org) → slugs + pipeline order
+```
+
+`chorus_slot_registry` retourne aussi `type_elements` et `slots_by_agent` —
+conserver ces données pour Phase 4 (compteurs).
+Lire `$SANDBOX/agent/chorus/index.org` via `eca__read_file` **uniquement** pour :
+- le namespace / pipeline order (données narratives non exposées par MCP)
+- le fallback complet si MCP est indisponible
 
 Verify sandbox is a git repo:
 ```bash
@@ -145,15 +159,45 @@ extension (e.g. `R04-foo-bar`).
 ### 2.2 For each touched rule — pull both sides
 
 For each entry in TOUCHED_RULES:
-1. Read the current YAML (`rules/<slug>/<rule_id>.yml`): `RULE`, `FIND`,
-   `EXCEPTION`, `CONDITION`, `ACTION`/`EFFET`, output slots written.
-2. Read the corresponding Rule Catalog row in `agent/chorus/<slug>.org` for this
-   `rule_id` — plus the Slot dictionary entries for any slot the rule reads/writes,
-   plus the Outgoing table entries if the rule writes a new output slot.
-3. Also diff the YAML against its state **just before** `first_commit_in_window`
-   (`git -C $SANDBOX show <first_commit_in_window>^:rules/<slug>/<rule_id>.yml`)
-   to see exactly what changed — this scopes the comparison to the actual delta,
-   not the whole rule.
+
+**1. YAML side** — lire le fichier courant :
+```
+eca__read_file(rules/<slug>/<rule_id>.yml)
+→ RULE, FIND, EXCEPTION, CONDITION, ACTION/EFFET, output slots écrits
+```
+
+**2. KB side — MCP d'abord, eca__read_file pour la prose (phase mixte) :**
+
+```
+# a) Rule Catalog row — tabulaire pur → MCP (ENG-093)
+catalog     = chorus_kb_rule_catalog(sandbox, agent=slug)   # cache par slug
+catalog_map = {r.id: r for r in catalog.rules}
+catalog_row = catalog_map.get(rule_id)   # {id, file, description}
+  → si absent : ❌ Rule Catalog row missing (finding immédiat, ne pas continuer pour ce rule_id)
+
+# b) Slot dictionary — tabulaire pur → MCP (ENG-088)
+kb_slots    = chorus_kb_agent_slots(sandbox, agent=slug)   # cache par slug
+  → kb_slots.slots[name] = {type, description, threshold}
+  → vérification : chaque slot écrit par la règle est dans kb_slots.slots
+
+# c) Outgoing table + Contraintes & Pitfalls — narratif → eca__read_file
+#    Charger <slug>.org uniquement si :
+#    - la règle écrit un slot absent de kb_slots.slots (⚠️ UNDOCUMENTED-SLOT)
+#    - ou delta YAML non trivial nécessitant analyse sémantique
+eca__read_file($SANDBOX/agent/chorus/<slug>.org)   # fallback narratif ciblé
+```
+
+Fallback global si MCP indisponible :
+```
+eca__read_file($SANDBOX/agent/chorus/<slug>.org)
+→ extraire manuellement Rule Catalog + Slot dictionary
+```
+
+**3. Delta YAML** — scope la comparaison sur le delta réel (ne pas analyser l'intégralité de la règle) :
+```bash
+git -C $SANDBOX show <first_commit_in_window>^:rules/<slug>/<rule_id>.yml
+```
+Comparer avant/après pour identifier exactement ce qui a changé (nouveau guard, threshold, slot).
 
 ### 2.3 Classify each touched rule
 
@@ -232,13 +276,16 @@ Print a per-file fix log:
 Read `$SANDBOX/README.org` (or `index.org` if that is the sandbox's canonical
 entry point — check `agent/chorus/index.org` for the convention actually used).
 
-Cross-check against ground truth:
+Cross-check against ground truth :
+
+> `README.org` lui-même est toujours lu via `eca__read_file` — c'est lui la cible du check.
+> Les données de référence (ground truth) utilisent MCP pour les counts tabulaires.
 
 | README claim | Ground truth source | Check |
 |---|---|---|
-| List of agents / `.org` files | `ls $SANDBOX/agent/chorus/*.org` | every file listed exists; every existing file is listed (unless explicitly marked sub-skill/internal) |
-| List of `rules/<slug>/` rule counts | `ls $SANDBOX/rules/<slug>/*.yml \| wc -l` per slug | counts match, or README uses a non-numeric qualitative claim that is not contradicted |
-| Pipeline order described | `agent/chorus/index.org` pipeline order section | same sequence |
+| List of agents / `.org` files | `chorus_kb_all_agents(sandbox).agents` (ENG-090) · fallback : `ls $SANDBOX/agent/chorus/*.org` | every file listed exists; every existing file is listed (unless explicitly marked sub-skill/internal) |
+| List of `rules/<slug>/` rule counts | `chorus_kb_rule_catalog(sandbox, agent=slug).rule_count` per slug (ENG-093) · fallback : `ls $SANDBOX/rules/<slug>/*.yml \| wc -l` | counts match, or README uses a non-numeric qualitative claim that is not contradicted |
+| Pipeline order described | `agent/chorus/index.org` pipeline order section (toujours `eca__read_file` — narratif) | same sequence |
 | Last-updated / last-feed date mentioned | `git -C $SANDBOX log -1 --format=%aI -- agent/chorus/` | not stale by more than one `chorus-feed`/`chorus-fix` cycle — flag if README date predates the latest KB-touching commit |
 | Links to `agent/chorus/*.org` (if README uses relative links/references) | file existence | no dangling reference |
 | Coverage/stability-point claims (SP1/SP2, Deferred=0, etc.) | latest `chorus-review-kb` org report if present (`agent/review-kb-*.org`) | claim not contradicted by the latest report on file |
@@ -262,11 +309,26 @@ diff against the stored `agent/.kb-hash`. A mismatch here means Phase 0 of the
 proactively rather than letting the operator discover it mid-pipeline-run.
 
 ### 5.2 Rule Catalog ↔ YAML file bijection
-For each `<slug>.org`, extract every `rule_id` referenced in its Rule Catalog
-table. For each `rules/<slug>/`, list every `R*.yml` file present.
-- **Orphan catalog row**: `rule_id` in the `.org` table with no matching `.yml` file.
-- **Undocumented rule file**: `.yml` file present with no matching Rule Catalog row.
-Both are reported — never silently assumed to be intentional.
+
+```
+# Catalog — MCP (tabulaire pur, ENG-093)
+for slug in agent_slugs:
+    catalog       = chorus_kb_rule_catalog(sandbox, agent=slug)   # cache depuis Phase 2
+    catalog_files = {r.file for r in catalog.rules}
+
+    yml_files = set(f for f in os.listdir(f"rules/{slug}/") if f.endswith('.yml'))
+
+    for f in yml_files - catalog_files:
+        → ❌ Undocumented rule file : .yml sans entrée dans le Catalogue de règles
+
+    for f in catalog_files - yml_files:
+        → ⚠️ Orphan catalog row : entrée .org sans fichier .yml correspondant
+
+# Fallback si MCP indisponible
+# eca__read_file($SANDBOX/agent/chorus/<slug>.org) → extraire manuellement le tableau
+```
+
+Les deux cas sont toujours reportés — jamais supposés intentionnels.
 
 ### 5.3 BOARD-global vs. Frame-local slot confusion
 For each slot read via `defined $e->{slot}` / `$e->get('slot')` somewhere in the
