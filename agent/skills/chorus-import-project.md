@@ -149,12 +149,21 @@ puis relancer la commande.
 
 > **Tools MCP utilisés dans ce skill :**
 > - `chorus_thesaurus_lookup(sandbox, entity, term)` → lookup ponctuel (Phase 1.2b + Phase 3)
-> - `chorus_slot_registry(sandbox)` → liste des type_elements KB valides (Phase 3, une fois)
+> - `chorus_slot_registry(sandbox)` → liste des type_elements KB valides (Phase 3 Step 0.5, une fois)
+> - `chorus_kb_agent_slots(sandbox, agent)` → slot dict + frame catalogue d'un agent (Phase 3 lazy, ENG-088)
+> - `chorus_kb_aliases(sandbox, agent, term)` → lookup terme → type_element dans les aliases (Phase 3, ENG-088)
 > - `chorus_thesaurus_resolve(sandbox, entity, term, decision, alias?, source_import?)` → Pending → Confirmed/Out-of-scope (Phase 3)
 > - `chorus_thesaurus_add(sandbox, entity, term, alias, level)` → ajout direct Confirmed bypass Pending (Phase 3)
 >
 > Les outils MCP sont appelés via ECA directement (outils déclarés dans `eca-config.json § mcpServers`).
 > Les écritures Niveau 2 JSON (`.thesaurus.json`) restent via `eca__write_file` (hors whitelist MCP).
+>
+> **ENG-088 — Lazy loading via MCP (remplace `eca__read_file(<slug>.org)`) :**
+> - Phase 3 — avant d'aligner un terme sur un agent slug, appeler d'abord `chorus_kb_aliases(sandbox, slug, T)`
+>   → si `found: true` et `confidence: exact` → mapping direct ✅, pas de lecture `.org` nécessaire
+>   → si `found: false` → charger `chorus_kb_agent_slots(sandbox, slug)` pour obtenir frames + slots structurés
+> - `eca__read_file(<slug>.org)` réservé aux **cas ambigus nécessitant les Contraintes & Pitfalls** (contenu narratif)
+> - Gain : −94% de contexte LLM sur la phase d'alignement (3 agents actifs : ~25 000 → ~1 500 tokens)
 
 ## Phase 0 — Source Data Acquisition
 
@@ -649,7 +658,7 @@ For each term T in terms (full sequential alignment):
     If result.found:
       thes_hit = result   # {section, alias/proposed, source_import}
 
-  # Lazy KB loading (WEB-029): load agent KB only when first needed
+  # Lazy KB loading (ENG-088 — via MCP avant eca__read_file)
   slug = infer_agent_slug(T)
   # slug inference: structural tags > thes_hit (MCP, ci-dessus) > known_type_elements > index.org type hints
   # thes_hit.section == 'confirmed' → appliquer directement à ✅, pas de lazy load requis
@@ -662,11 +671,25 @@ For each term T in terms (full sequential alignment):
     Continue  # passer au terme suivant
 
   If slug is not None and slug not in loaded_agents:
-    Read eca__read_file: path = $SANDBOX/agent/chorus/<slug>.org
-    Read eca__directory_tree: path = $SANDBOX/rules/<slug>/
-    Read eca__read_file: path = first .yml in $SANDBOX/rules/<slug>/   # type_element guard
-    loaded_agents[slug] = extracted terminology reference
-    Print: "[Phase 3] KB loaded for agent '<slug>' — <len(loaded_agents)> agent(s) loaded so far"
+    # ENG-088 — Étape 1 : vérifier les aliases via MCP (lookup ponctuel, zéro contexte)
+    alias_hit = chorus_kb_aliases(sandbox, agent=slug, term=T)
+    If alias_hit.found and alias_hit.confidence == 'exact':
+      # Match alias direct → appliquer directement ✅, pas de lecture .org nécessaire
+      alignment_row = apply_alias_hit(T, alias_hit)
+      Append alignment_row to alignment
+      Continue
+
+    # ENG-088 — Étape 2 : charger les données structurées via MCP
+    #   Remplace eca__read_file(<slug>.org) pour obtenir frames + slots
+    #   −94% de contexte LLM : ~700 lignes → ~40 lignes de données tabulaires
+    kb_data = chorus_kb_agent_slots(sandbox, agent=slug)
+    loaded_agents[slug] = kb_data   # {slots, frames, type_elements, slot_count, frame_count}
+    Print: "[Phase 3] KB loaded via MCP for agent '<slug>' — <kb_data.frame_count> frames, <kb_data.slot_count> slots"
+
+    # ENG-088 — Étape 3 (si ambigu) : lire le .org pour les Contraintes & Pitfalls
+    #   Uniquement si le terme ne peut pas être aligné avec les données tabulaires seules
+    #   (interprétation requise : cas limites, exceptions réglementaires, synonymes complexes)
+    # Read eca__read_file: path = $SANDBOX/agent/chorus/<slug>.org  ← RÉSERVÉ aux cas ambigus
 
   # Validate proposed type_element against known_type_elements (ENG-087)
   #   Si un type_element proposé n'est pas dans known_type_elements → signaler gap KB

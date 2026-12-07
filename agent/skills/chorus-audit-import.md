@@ -80,12 +80,20 @@ Identify which `type_element` values the KB supports vs. which are present in th
 
 ### 1.1 Expected Frame types (from KB)
 
-For each agent slug, read `$SANDBOX/agent/chorus/<slug>.org` → section `Catalogue des Frames`.
-Extract the full list of declared `type_element` values.
+**ENG-088 — via MCP (remplace la lecture de N `<slug>.org`) :**
 
 ```
-KB_TYPES = set of all type_element declared across all <slug>.org files
+# 1 appel MCP par agent (ou 1 appel chorus_slot_registry pour tous les agents)
+KB_TYPES = set()
+for each agent_slug in agent_slugs:
+    kb_data = chorus_kb_agent_slots(sandbox, agent=agent_slug)
+    KB_TYPES.update(kb_data.type_elements)
+
+# Fallback si MCP indisponible : lire les .org directement
+# for each agent slug, read $SANDBOX/agent/chorus/<slug>.org → section Catalogue des Frames
 ```
+
+Résultat : `KB_TYPES` = ensemble de tous les `type_element` déclarés dans la KB.
 
 ### 1.2 Present Frame types (from JSON)
 
