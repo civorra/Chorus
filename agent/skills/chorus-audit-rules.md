@@ -53,6 +53,15 @@ Collect:
 - Rule files per agent: `rules/<slug>/R*.yml` (sorted by name)
 - Org files: `agent/chorus/<slug>.org` for each agent
 
+**ENG-093 — Pré-chargement MCP (remplace lecture .org pour données tabulaires) :**
+```
+# 1 appel MCP par agent — données tabulaires uniquement
+kb_cache[slug]       = chorus_kb_agent_slots(sandbox, agent=slug)
+catalog_cache[slug]  = chorus_kb_rule_catalog(sandbox, agent=slug)
+# Fallback : eca__read_file(<slug>.org) si MCP indisponible
+```
+Ces résultats sont réutilisés dans Phases 1, 2.1, 2.3 sans nouvel appel MCP.
+
 If `--agent <slug>` present: restrict to that agent only.
 
 Print:
@@ -99,6 +108,15 @@ Scan the EFFET Perl code for:
 
 ### 1.3 — Cross-checks
 
+**ENG-093 — Validation noms de slots via MCP :**
+```
+# Pour chaque slot dans ENTRÉES/SORTIES du header
+kb = kb_cache[slug]   # chorus_kb_agent_slots (Phase 0)
+for slot in header_inputs + header_outputs:
+    if slot not in kb.slots and not slot.startswith('_') and slot != 'type_element':
+        → ⚠️ UNDOCUMENTED-HEADER-SLOT : slot déclaré en header absent du Dictionnaire KB
+```
+
 | Check | Classification |
 |---|---|
 | Input slot declared in header but `->get(...)` absent from EFFET | ⚠️ MISSING-READ |
@@ -124,12 +142,19 @@ For each agent, read `agent/chorus/<slug>.org` and extract:
 
 ### 2.1 — Catalogue de règles entry
 
-For each rule, find the matching row in `* Catalogue de règles`:
+**ENG-093 — via MCP :**
 ```
-| R02 | R02-isolement-aerien.yml | Art. 2 — DnT,A ≥ seuil (10 combinaisons émission/réception) |
-```
+catalog = catalog_cache[slug]   # chorus_kb_rule_catalog (Phase 0)
+catalog_files = {r.file for r in catalog.rules}
 
-Extract: rule description text. Flag if no matching row found → ❌ ORPHAN-RULE.
+for yml_file in rules_yaml_files[slug]:
+    if yml_file not in catalog_files:
+        → ❌ ORPHAN-RULE : règle YAML sans entrée au Catalogue de règles
+    else:
+        rule_entry = next(r for r in catalog.rules if r.file == yml_file)
+        # rule_entry.{id, frame, corpus_ref, verdict} disponibles pour cross-checks
+```
+Fallback : lire `* Catalogue de règles` via `eca__read_file(<slug>.org)` si MCP indisponible.
 
 ### 2.2 — Contraintes & Pitfalls scan
 
@@ -152,9 +177,15 @@ For each documented constraint, apply heuristic keyword matching:
 
 ### 2.3 — Dictionnaire des slots cross-check
 
+**ENG-093 — via MCP :**
+```
+kb = kb_cache[slug]   # chorus_kb_agent_slots (Phase 0)
+
 For each slot written by the rule (from Phase 1.2 EFFET writes):
-- Verify the slot appears in `* Dictionnaire des slots` of the `.org`
-- If absent → ⚠️ UNDOCUMENTED-SLOT (rule writes a slot not in the KB dictionary)
+    if slot not in kb.slots and not slot.startswith('_'):
+        → ⚠️ UNDOCUMENTED-SLOT (rule writes a slot not in the KB dictionary)
+```
+Fallback : `eca__read_file(<slug>.org)` § Dictionnaire des slots si MCP indisponible.
 
 ---
 
