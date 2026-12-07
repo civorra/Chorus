@@ -159,8 +159,31 @@ Fallback : lire `* Catalogue de règles` via `eca__read_file(<slug>.org)` si MCP
 
 ### 2.2 — Contraintes & Pitfalls scan
 
-Read the `* Contraintes & Pitfalls` section of the `.org`.
-For each documented constraint, apply heuristic keyword matching:
+**ENG-096 — Pré-chargement de l'index (additif, jamais filtre) :**
+```
+# Index structurel : titres + règles + slots concernés par pitfall
+# Header ENG-097 : X-Chorus-Client: eca-skill-chorus-audit-rules
+pitfalls_idx = chorus_kb_pitfalls_index(sandbox, agent=slug)
+# Fallback si MCP indisponible : pitfalls_idx = {pitfalls: [], parse_coverage: 0}
+
+# ⛔ Contrainte architecturale : l'index annote les findings, ne décide JAMAIS
+#    si eca__read_file est nécessaire. La section narrative est toujours chargée.
+```
+
+**Lecture narrative — toujours obligatoire :**
+
+Read the `* Contraintes & Pitfalls` section of the `.org` via `eca__read_file`.
+For each documented constraint, apply heuristic keyword matching.
+**Annoter chaque finding** avec le pitfall ID correspondant depuis `pitfalls_idx`
+quand `rule_id` apparaît dans `pitfall.rules_concerned` :
+```
+# Exemple d'annotation dans le finding :
+⚠️ R03 — CONDITION guard manquant pour type_travaux=agrandissement
+   → Pitfall P3 : "Art. 10 — agrandissement : seul Art. 7 s'applique"
+     Slots concernés : type_travaux
+```
+Si `pitfalls_idx.parse_coverage < 0.5` → mentionner dans le rapport que l'index
+est partiel sur cet agent (ne bloque pas l'analyse).
 
 | .org keyword pattern | Expected YAML element | Check |
 |---|---|---|
