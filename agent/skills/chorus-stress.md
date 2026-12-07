@@ -100,28 +100,46 @@ Confirm:
     ```
   - **Manifest absent** → first run, no check needed.
 
-### 0.1 Pipeline index
+### 0.1 Pipeline index + KB batch
 
-Read `$SANDBOX/agent/chorus/index.org`:
-- Perl namespace
-- Ordered agent list (slug, module, position)
-- Termination agent (last position)
-- Global slot dictionary if present
+**MCP first — 1 appel pour toute la KB tabulaire :**
+
+```
+# a) Agent list + slot dict + frame catalogue pour tous les agents (ENG-090)
+kb_all = chorus_kb_all_agents(sandbox)
+agent_slugs = kb_all.agents          # ordered list of slugs
+
+# b) Pipeline order + namespace (narratif — toujours eca__read_file)
+eca__read_file($SANDBOX/agent/chorus/index.org)
+→ Perl namespace · ordered agent list (slug, module, position) ·
+  termination agent · global slot dictionary if present
+
+# Fallback si MCP indisponible : eca__read_file(index.org) pour tout
+```
+
+`kb_all.by_agent[slug]` expose `{slots, frames, type_elements}` pour chaque agent
+— réutilisé dans Phase 0.2 Step 1 et Phase 0.3 sans nouvel appel réseau.
 
 ### 0.2 KB per agent — threshold and slot extraction
 
 For each agent in pipeline order, apply this two-step sequence:
 
-**Step 1 — Read** `$SANDBOX/agent/chorus/<slug>.org`:
+**Step 1 — Données KB :**
 
-| KB section | What to extract |
-|---|---|
-| `Helpers Perl` | All numeric thresholds: slot name, threshold value, boundary direction (`>=`/`>`/`<=`/`<`), corpus source reference |
-| `Dictionnaire des slots` | Slot names, value type (float/int/enum/bool/string), valid domain (list of admitted values for enums) |
-| `Catalogue des Frames` | Mandatory slots per `type_element`; which slots have `_DEFAULT` or `_NEEDED` annotations |
-| `Slots de ciblage` | Targeting slot(s) — must be present in every generated element |
-| `Contraintes & Pitfalls` | Documented edge cases and rare combinations — primary input for Family 3 (edge) |
-| `Procedural attachments` | `_AFTER` trigger slots and their propagation targets — input for Family 4 (cascade) |
+| KB section | Source | What to extract |
+|---|---|---|
+| `Dictionnaire des slots` | **MCP** `kb_all.by_agent[slug].slots` (ENG-090) | Slot names, value type (float/int/enum/bool/string), threshold seed values |
+| `Catalogue des Frames` | **MCP** `kb_all.by_agent[slug].frames` (ENG-090) | Mandatory slots per `type_element`; `type_elements` list |
+| `Helpers Perl` | `eca__read_file(<slug>.org)` — narratif | Numeric thresholds précis : slot name, threshold value, boundary direction (`>=`/`>`/`<=`/`<`), corpus source reference · **complète/corrige** les `threshold` MCP |
+| `Slots de ciblage` | `eca__read_file(<slug>.org)` — semi-narratif | Targeting slot(s) — must be present in every generated element |
+| `Contraintes & Pitfalls` | `eca__read_file(<slug>.org)` — narratif | Documented edge cases and rare combinations — primary input for Family 3 (edge) |
+| `Procedural attachments` | `eca__read_file(<slug>.org)` — narratif | `_AFTER` trigger slots and their propagation targets — input for Family 4 (cascade) |
+
+> **Règle :** charger `<slug>.org` via `eca__read_file` **une seule fois par agent**
+> pour toutes les sections narratives (Helpers Perl + Slots de ciblage +
+> Contraintes & Pitfalls + Procedural attachments) — pas un appel par section.
+> Les données tabulaires (Dictionnaire des slots + Catalogue des Frames) sont
+> déjà disponibles dans `kb_all` sans lecture fichier.
 
 **Step 2 — Immediately after** (no thinking between): read `$SANDBOX/rules/<slug>/` directory tree,
 then read each `.yml` file and extract:
@@ -135,7 +153,42 @@ then read each `.yml` file and extract:
 
 ### 0.3 Build the threshold registry
 
-Aggregate all extracted data into an internal structure (not written to disk):
+Aggregate all extracted data into an internal structure (not written to disk).
+
+**Construction en deux passes :**
+
+**Passe 1 — Seed depuis MCP** (tabulaire, 0 appel fichier supplémentaire) :
+```
+# kb_all déjà chargé en Phase 0.1
+for slug, agent_data in kb_all.by_agent.items():
+    for slot_name, slot_info in agent_data.slots.items():
+        threshold_registry[slot_name] = {
+            type:      slot_info.type,          # float | int | enum | bool | string
+            thresholds: (
+                [{ value: slot_info.threshold, direction: None,   # direction inconnue à ce stade
+                   verdict_above: None, source: 'MCP-seed', agent: slug }]
+                if slot_info.threshold else []
+            ),
+            domain:    None,
+            mandatory: slot_name in agent_data.frames.get(type_elem, {}).get('required', [])
+                       for any type_elem in agent_data.type_elements,
+            has_default: False,   # complété par Passe 2
+            has_needed:  False,   # complété par Passe 2
+            after_triggers:  [],  # complété par Passe 2
+            qualifier_for:   None,
+        }
+```
+
+**Passe 2 — Enrichissement depuis Helpers Perl + sections narratives** (1 `eca__read_file` par agent) :
+```
+# Pour chaque agent, les données MCP de Passe 1 sont complétées / corrigées :
+#   Helpers Perl   → threshold value précise + direction (>=/>/<=/<) + source §N
+#   Catalogue      → _DEFAULT / _NEEDED annotations → has_default / has_needed
+#   Proc. attach.  → _AFTER triggers → after_triggers[]
+#   Contraintes    → qualifier_for, domaines enum, edge cases famille 3
+```
+
+Structure finale par entrée :
 
 ```
 threshold_registry[slot_name] = {

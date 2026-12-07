@@ -111,22 +111,34 @@ Read `$SANDBOX/agent/chorus/index.org`:
 - Ordered list of agents (slug, module, pos)
 - Global slot dictionary (if present)
 
-### 0.2 KB of each agent
+### 0.2 KB of each agent (ENG-090 — via MCP)
 
-For each agent, apply this two-step sequence:
+**ENG-090 — 1 appel MCP remplace N `eca__read_file(<slug>.org)` :**
 
-1. **Read** `$SANDBOX/agent/chorus/<slug>.org` and extract:
+```
+kb_all = chorus_kb_all_agents(sandbox)
+# Retourne en 1 appel :
+#   kb_all.agents              → liste des agents (slugs)
+#   kb_all.by_agent[slug].frames[type_element].required  → slots requis par Frame
+#   kb_all.by_agent[slug].slots[slot_name].threshold     → seuil numérique
+#   kb_all.by_agent[slug].slots[slot_name].type          → type (float/enum/bool)
+#   kb_all.all_type_elements   → union de tous les type_elements (validation)
+```
 
-| KB Section | What to extract |
-|---|---|
-| `Catalogue des Frames` | Element types + mandatory/optional slots per type |
-| `Dictionnaire des slots` | Exact slot names, value types, valid domains |
-| `Slots de ciblage` | Slot(s) that Feed must set for the agent to see the Frame |
-| `Helpers Perl` (KB section) | Normative tables: thresholds, ranges, admitted classes |
-| `Contraintes & Pitfalls` | Edge cases to cover in the project |
+> **Ce que MCP couvre (données tabulaires) :**
+> - `Catalogue des Frames` → `frames[type_element].{required, optional}`
+> - `Dictionnaire des slots` → `slots[name].{type, threshold, description}`
+>
+> **Ce que `eca__read_file` couvre encore (contenu narratif) :**
+> - `Slots de ciblage` → stratégie A/B (strategy hints)
+> - `Helpers Perl` (KB section) → normative tables avancées, thresholds non structurés
+> - `Contraintes & Pitfalls` → edge cases spécifiques à couvrir
 
-2. **Immediately after** (no thinking between the two calls): read the 
-   directory tree $SANDBOX/rules/<slug>/ to list the rule files for this agent.
+Fallback si MCP indisponible : lire `$SANDBOX/agent/chorus/<slug>.org` per agent.
+
+For each agent slug (from `kb_all.agents`), **also** read :
+1. Directory tree `$SANDBOX/rules/<slug>/` — liste des fichiers de règles
+2. One representative `.yml` from that agent — `type_element` name guard
 
 > **`type_element` — canonical name guard:** while reading the KB, verify that
 > the element type slot is named **`type_element`** in the `Dictionnaire des slots` of

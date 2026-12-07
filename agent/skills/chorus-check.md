@@ -253,7 +253,15 @@ The result feeds directly into `%SLOTS_REQUIS` in Phase 2.
 
 ### 1.3 Identify the targeting slot for agent 1
 
-Read the `Slots de ciblage` section of the KB for the agent at position 1.
+**ENG-092 — via MCP (remplace la lecture de `<slug>.org` § Slots de ciblage) :**
+
+```
+# 1 appel MCP ciblé → section Slots de ciblage de l'agent 1
+kb_agent1 = chorus_kb_agent_slots(sandbox, agent=agent_at_pos_1)
+# kb_agent1.slots contient les slots de ciblage (préfixés besoin_*/est_*/_AFTER, etc.)
+# Fallback : eca__read_file($SANDBOX/agent/chorus/<slug>.org) § Slots de ciblage
+```
+
 This slot must be present on all Frames created by the Feed.
 
 
@@ -415,9 +423,15 @@ Create `$SANDBOX/lib/<Namespace>/Feed.pm` from template **T1** (`chorus-template
   > In a sandbox where all non-`type_element` slots are rule-computed, every entry
   > is `[qw(type_element)]` — this is the expected result, not a degenerate case.
 
-  **Fallback (no YAML files yet / Phase 1.5 skipped):** read `Slots d'entrée` lines
-  from the KB org `Catalogue des Frames`. If still absent (legacy `Slots obligatoires`),
-  use that list but emit:
+  **Fallback (no YAML files yet / Phase 1.5 skipped) — ENG-092 — via MCP :**
+  ```
+  # Remplace la lecture de N <slug>.org § Catalogue des Frames
+  kb_all = chorus_kb_all_agents(sandbox)
+  For each type_element T:
+    %SLOTS_REQUIS{T} = kb_all.by_agent[slug].frames[T].required
+  # Double-fallback si MCP indisponible : eca__read_file(<slug>.org) § Slots d'entrée
+  ```
+  If still absent (legacy `Slots obligatoires`), use that list but emit:
   ```
   ⚠️ Frame '<name>': using legacy 'Slots obligatoires' — run Phase 1.5 or migrate
      to 'Slots d'entrée' / 'Slots calculés' (chorus-feed.md § Frame catalog format).
