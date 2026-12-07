@@ -121,10 +121,20 @@ For each entry in GAP_LIST `{element_id, slot, reason}`:
 
 ### 2.1 Build search terms
 
-From `$SANDBOX/agent/chorus/<slug>.org` (slot dictionary), retrieve:
-- The slot's canonical label and known aliases
-- Its expected value type (numeric, enum, boolean)
-- Its unit (if applicable)
+**ENG-088 — via MCP :**
+
+```
+# Charger le dictionnaire de slots via MCP (remplace eca__read_file(<slug>.org))
+kb_data = chorus_kb_agent_slots(sandbox, agent=slug)
+slot_info = kb_data.slots.get(slot_name, {})
+  → slot_label   = slot_name  (nom canonique)
+  → slot_type    = slot_info.type        # float / enum / bool / int / string
+  → slot_desc    = slot_info.description # contient labels alternatifs, unité
+  → threshold    = slot_info.threshold   # seuil numérique si présent
+```
+
+Extraire du `slot_info.description` les termes de recherche (labels alternatifs, unité).
+Fallback : si MCP indisponible, lire `$SANDBOX/agent/chorus/<slug>.org` § Dictionnaire des slots.
 
 ### 2.2 Search the source documents
 
@@ -173,10 +183,17 @@ For each element `e` in the project JSON :
 
 1. Build a **description text** : `e._labels.type_element` (source term) + any `_note`
    field on the element.
-2. Load the **keyword fingerprint** for `e.type_element` from the KB org file
-   (`$SANDBOX/agent/chorus/<slug>.org` — `** Aliases` section + `Catalogue des Frames`
-   description). These keywords define what an element of this type *should* describe.
-3. Load keyword fingerprints for all **other** `type_element` values in the same KB.
+2. Build the **keyword fingerprint** for `e.type_element` via MCP :
+   ```
+   # ENG-088 — remplace lecture <slug>.org § ** Aliases + Catalogue des Frames
+   alias_hit = chorus_kb_aliases(sandbox, agent=slug, term=e._labels.type_element)
+   # alias_hit.all_types = types potentiels (fingerprint multi-types)
+   # Fallback : si not found, utiliser les type_elements voisins de kb_data.frames
+   kb_data = chorus_kb_agent_slots(sandbox, agent=slug)
+   # kb_data.frames[e.type_element].required = slots caractéristiques du type
+   ```
+3. Load keyword fingerprints for all **other** `type_element` values via `chorus_kb_agent_slots`
+   (déjà chargé en Phase 1.1 — réutiliser le résultat mis en cache).
 4. If the description contains keywords from another type's fingerprint that are
    **absent** from the assigned type's fingerprint → record:
    ```
@@ -205,8 +222,14 @@ Build `MISTYPING_LIST` → used in Phase 3 Mistyping section and Phase 3.5 `_aud
 
 For each element `e` in the project JSON :
 
-1. Read the Frame definition for `e.type_element` from
-   `$SANDBOX/agent/chorus/<slug>.org` § Catalogue des Frames → `Slots d'entrée` table.
+1. Lire la définition du Frame pour `e.type_element` via MCP :
+   ```
+   # ENG-088 — remplace lecture <slug>.org § Catalogue des Frames
+   # kb_data chargé en Phase 1.1 et mis en cache — pas de nouvel appel MCP ici
+   frame_def = kb_data_cache[slug].frames.get(e.type_element, {})
+   required_slots = frame_def.get("required", [])
+   # Fallback : si MCP indisponible, lire $SANDBOX/agent/chorus/<slug>.org
+   ```
 2. For each required slot `s`:
    - If `e[s]` is present and not `_a_confirmer` → skip.
    - If `e[s]` is absent → record `{id, slot, reason: "absent", default_used: null}`.
