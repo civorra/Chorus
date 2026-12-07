@@ -180,13 +180,34 @@ for slug, agent_data in kb_all.by_agent.items():
         }
 ```
 
-**Passe 2 — Enrichissement depuis Helpers Perl + sections narratives** (1 `eca__read_file` par agent) :
+**Passe 2 — Enrichissement via MCP Helpers + `eca__read_file` pour narratif** :
+
 ```
-# Pour chaque agent, les données MCP de Passe 1 sont complétées / corrigées :
-#   Helpers Perl   → threshold value précise + direction (>=/>/<=/<) + source §N
-#   Catalogue      → _DEFAULT / _NEEDED annotations → has_default / has_needed
-#   Proc. attach.  → _AFTER triggers → after_triggers[]
-#   Contraintes    → qualifier_for, domaines enum, edge cases famille 3
+# a) Helpers structurés — MCP (ENG-095) · X-Chorus-Client: eca-skill-chorus-stress
+helpers_data = chorus_kb_helpers(sandbox, agent=slug)
+# Fallback : eca__read_file(<slug>.org) § Helpers Perl si MCP indisponible
+
+# Pour chaque slot dans threshold_registry[slot] déjà seedé par Passe 1 :
+for h in helpers_data.helpers where h.type == 'threshold_check':
+    if h.slots_read[0] in threshold_registry:
+        threshold_registry[h.slots_read[0]].direction      = h.direction
+        threshold_registry[h.slots_read[0]].verdict_match  = h.verdict_match
+        # ⛔ JAMAIS threshold_registry[slot].threshold = h.threshold
+        #    (Passe 1 MCP org est la source canonique — ENG-095 règle d'or)
+
+for h in helpers_data.helpers where h.type == 'hash_lookup':
+    # Thresholds par type_element (ex: seuil_lux → {cheminement_ext: 20, escalier: 150})
+    # Annoter threshold_registry avec les valeurs par type si elles n'existent pas déjà
+
+for h in helpers_data.parse_warnings:
+    # Helper complexe non parsé — garder Passe 1 uniquement pour ce slot
+    pass
+
+# b) Sections narratives — toujours eca__read_file (1 appel par agent)
+eca__read_file($SANDBOX/agent/chorus/<slug>.org)
+→ section Catalogue des Frames : _DEFAULT / _NEEDED annotations → has_default / has_needed
+→ section Procedural attachments : _AFTER triggers → after_triggers[]
+→ section Contraintes & Pitfalls : qualifier_for, domaines enum, edge cases famille 3
 ```
 
 Structure finale par entrée :
