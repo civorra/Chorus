@@ -125,6 +125,37 @@ extensions = glob("$SANDBOX/skills/chorus-*-import.md")
 > in `$SANDBOX/skills/chorus-<domain>-import.md` instead.
 
 
+## Phase -0.5 — MCP prerequisite check (ENG-087)
+
+> **`chorus-mcp` est une dépendance obligatoire de ce skill.** Le service MCP
+> remplace `eca__read_file` / `eca__edit_file` pour les opérations CRUD thésaurus —
+> sans lui, le skill ne peut ni consulter le thésaurus terme-par-terme ni écrire
+> de façon atomique. **HARD STOP** si le service n'est pas accessible.
+
+```bash
+curl -s http://chorus-mcp:3002/health
+```
+
+**Si le health check échoue** (connexion refusée, timeout, `ok: false`) :
+
+```
+❌ HARD STOP — chorus-mcp service unreachable.
+Démarrer le container avant de lancer chorus-import-project :
+  docker compose up chorus-mcp -d
+puis relancer la commande.
+```
+
+**Si le health check réussit** (`ok: true`) → continuer immédiatement.
+
+> **Tools MCP utilisés dans ce skill :**
+> - `chorus_thesaurus_lookup(sandbox, entity, term)` → lookup ponctuel (Phase 1.2b + Phase 3)
+> - `chorus_slot_registry(sandbox)` → liste des type_elements KB valides (Phase 3, une fois)
+> - `chorus_thesaurus_resolve(sandbox, entity, term, decision, alias?, source_import?)` → Pending → Confirmed/Out-of-scope (Phase 3)
+> - `chorus_thesaurus_add(sandbox, entity, term, alias, level)` → ajout direct Confirmed bypass Pending (Phase 3)
+>
+> Les outils MCP sont appelés via ECA directement (outils déclarés dans `eca-config.json § mcpServers`).
+> Les écritures Niveau 2 JSON (`.thesaurus.json`) restent via `eca__write_file` (hors whitelist MCP).
+
 ## Phase 0 — Source Data Acquisition
 
 ### Format Detection & Auto-conversion
@@ -404,8 +435,18 @@ executes **in Phase 3** — see `### Block-based alignment protocol` § lazy KB 
 > derivation, lookup protocol, pitfalls ENG-073/ENG-074) — load now:
 > `eca__read_file("$ENGINE/agent/skills/chorus-import-thesaurus.md")`
 
-Si un thésaurus existe (`$SANDBOX/workspace/<C>/thesaurus.org`), **le lire
-immédiatement après Phase 1.2**, avant tout import-report.
+**ENG-087 — MCP lookup strategy (remplace la lecture complète) :**
+
+> ⛔ **Ne pas lire `thesaurus.org` via `eca__read_file` ici.** Le fichier peut
+> contenir des centaines d'entrées dont la grande majorité ne concerne pas les
+> termes du projet courant. Chaque terme est consulté **individuellement en Phase 3**
+> via `chorus_thesaurus_lookup` — seul le résultat pertinent entre dans le contexte LLM.
+
+Si un thésaurus existe (`$SANDBOX/workspace/<C>/thesaurus.org`) :
+- **Noter son existence** (variable `thesaurus_present = true`, Scope `C`)
+- **Ne pas le charger** — les lookups individuels se font en Phase 3 via MCP
+- Vérifier aussi l'existence de `workspace/<C>/<projId>.thesaurus.json` (Niveau 2)
+  → si présent, noter `level2_thesaurus_present = true` (consultable en Phase 3 si nécessaire)
 
 **Priority rule:** `thesaurus (1.2b)  >  import-report-*.org (1.3)  >  KB aliases (1.2)`
 
@@ -584,6 +625,14 @@ Read eca__read_file:
 terms = all distinct terms extracted from the inventory
 Print: "[Phase 3] Inventory loaded — <len(terms)> distinct terms to align"
 
+# Step 0.5 — ENG-087 : charger le registre KB une seule fois via MCP
+#   Remplace la lecture de N fichiers agent/*.org pour valider les types.
+#   Coût : 1 appel MCP au lieu de N eca__read_file.
+Call MCP tool: chorus_slot_registry(sandbox)
+  → known_type_elements = result.type_elements   # ex: ["batiment", "escalier", ...]
+  → slots_by_agent      = result.slots_by_agent   # ex: {"agent-acoustique": {slots:[...]}}
+Print: "[Phase 3] KB registry loaded — <len(known_type_elements)> type_elements known"
+
 BLOCK_SIZE = 40   # terms per partial write (lazy loading = light context → large blocks safe)
 
 loaded_agents = {}   # slug → terminology reference (lazy — loaded on demand)
@@ -592,16 +641,36 @@ alignment  = []   # accumulates ALL aligned terms across all blocks
 
 For each term T in terms (full sequential alignment):
 
+  # ENG-087 : thesaurus lookup ponctuel via MCP (remplace eca__read_file sur thesaurus.org)
+  #   Seule la réponse pour T entre dans le contexte — pas les 300 autres entrées.
+  thes_hit = None
+  If thesaurus_present:
+    Call MCP tool: chorus_thesaurus_lookup(sandbox, entity=C, term=T)
+    If result.found:
+      thes_hit = result   # {section, alias/proposed, source_import}
+
   # Lazy KB loading (WEB-029): load agent KB only when first needed
   slug = infer_agent_slug(T)
-  # slug inference: structural tags (Phase 1.2b) > thesaurus hit > index.org type hints
+  # slug inference: structural tags > thes_hit (MCP, ci-dessus) > known_type_elements > index.org type hints
+  # thes_hit.section == 'confirmed' → appliquer directement à ✅, pas de lazy load requis
+  # thes_hit.section == 'pending'   → déjà en attente, traiter comme ⚠️ existant
   # slug = None means the term maps to global slots only (no per-agent <slug>.org needed)
+  If thes_hit and thes_hit.section == 'confirmed':
+    # Mapping connu et validé → appliquer directement, pas de slug.org nécessaire
+    alignment_row = apply_confirmed_thesaurus(T, thes_hit)
+    Append alignment_row to alignment
+    Continue  # passer au terme suivant
+
   If slug is not None and slug not in loaded_agents:
     Read eca__read_file: path = $SANDBOX/agent/chorus/<slug>.org
     Read eca__directory_tree: path = $SANDBOX/rules/<slug>/
     Read eca__read_file: path = first .yml in $SANDBOX/rules/<slug>/   # type_element guard
     loaded_agents[slug] = extracted terminology reference
     Print: "[Phase 3] KB loaded for agent '<slug>' — <len(loaded_agents)> agent(s) loaded so far"
+
+  # Validate proposed type_element against known_type_elements (ENG-087)
+  #   Si un type_element proposé n'est pas dans known_type_elements → signaler gap KB
+  #   au lieu d'accepter silencieusement un type inventé.
 
   # Align using the now-available KB reference for this agent
   Align T against loaded_agents.get(slug) or index.org global slots → produce alignment row
@@ -872,15 +941,29 @@ before Phase 6 completes.
 
 #### Mapping resolution → thesaurus section
 
+> **ENG-087 — Toutes les écritures sur `thesaurus.org` passent par MCP.**
+> Les outils MCP garantissent l'atomicité (tmp → fsync → rename) et le WIP guard.
+> `eca__edit_file` sur `thesaurus.org` est **interdit** dans ce skill depuis ENG-087.
+> Les écritures Niveau 2 JSON (`.thesaurus.json`) restent via `eca__write_file` —
+> elles ne sont pas dans la whitelist MCP (hors périmètre de la gestion thésaurus entity).
+
+**Deduplication — avant toute écriture Niveau 3 :**
+```
+Call MCP: chorus_thesaurus_lookup(sandbox, entity=C, term=T)
+  Si found=true et section='confirmed' et alias=même valeur → skip (doublon)
+  Si found=true et section='confirmed' et alias=valeur différente → Conflict (ne pas écraser)
+```
+
 | Engineer decision | Thesaurus action |
 |---|---|
-| ❓ resolved → ✅ (type_element chosen) | Écrire dans `workspace/<C>/<projId>.thesaurus.json` section `aliases_type_element` **(Niveau 2 — projet uniquement)**. ⛔ Jamais dans `workspace/<C>/thesaurus.org` Aliases — la promotion Niveau 3 est réservée à l'utilisateur via 🏢 Promouvoir dans la webapp (WEB-027). Conflict check : si `(term, source_import)` existe déjà en Niveau 2 avec mapping différent → ajouter à `* Conflicts` dans `workspace/<C>/thesaurus.org`. |
-| ❓ resolved → ✅ (slot value chosen) | Écrire dans `workspace/<C>/<projId>.thesaurus.json` section `aliases_slot_values` **(Niveau 2 — projet uniquement)**. Même règle — ⛔ jamais dans `thesaurus.org` Aliases. |
-| ⚠️ confirmed → ✅ | Supprimer de `* Pending` dans `workspace/<C>/thesaurus.org` + écrire dans `workspace/<C>/<projId>.thesaurus.json` section correspondante **(Niveau 2 uniquement)**. ⛔ Jamais dans `thesaurus.org` Aliases — même conflict check. |
-| ⚠️ rejected → ⬜ | Déplacer de `* Pending` vers `* Out-of-scope` — dans `workspace/<C>/thesaurus.org` |
-| ❓ unresolvable → ⬜ | Ajouter à `* Out-of-scope` dans `workspace/<C>/thesaurus.org` |
-| New ⚠️ (first time seen) | Écrire dans `workspace/<C>/<projId>.thesaurus.json § "pending"` — ⛔ jamais dans `thesaurus.org § * Pending` (ENG-071) |
-| Term already in `* Conflicts` at the current Scope (unresolved), re-encountered | Do not touch any `* Aliases` shard — re-raise for arbitration (see "Conflict resolution") |
+| ❓ resolved → ✅ (type_element chosen) | `eca__write_file` sur `workspace/<C>/<projId>.thesaurus.json` section `aliases_type_element` **(Niveau 2 — projet uniquement)**. ⛔ Jamais dans `workspace/<C>/thesaurus.org` Aliases directement — la promotion Niveau 3 est réservée à la webapp (WEB-027). Conflict check via `chorus_thesaurus_lookup` avant d'écrire. |
+| ❓ resolved → ✅ (slot value chosen) | `eca__write_file` sur `workspace/<C>/<projId>.thesaurus.json` section `aliases_slot_values` **(Niveau 2 — projet uniquement)**. |
+| ⚠️ confirmed → ✅ | `chorus_thesaurus_resolve(sandbox, entity=C, term=T, decision='confirmed', alias=<KB type_element>, source_import=<NNN>)` → retire de `* Pending` + écriture atomique Niveau 3. Écrire aussi en Niveau 2 (`eca__write_file` sur `.thesaurus.json`). |
+| ⚠️ rejected → ⬜ | `chorus_thesaurus_resolve(sandbox, entity=C, term=T, decision='out_of_scope', source_import=<NNN>)` → déplace de `* Pending` vers `* Out-of-scope` atomiquement. |
+| ❓ unresolvable → ⬜ | Si le terme était en `* Pending` : `chorus_thesaurus_resolve(sandbox, entity=C, term=T, decision='out_of_scope')`. Sinon : ne rien écrire dans `thesaurus.org` (terme non référencé). |
+| New ⚠️ (first time seen) | `eca__write_file` sur `workspace/<C>/<projId>.thesaurus.json § "pending"` — ⛔ jamais dans `thesaurus.org § * Pending` (ENG-071). |
+| Term already in `* Confirmed` (lookup MCP = found/confirmed) | Appliquer directement à ✅ sans demander — pas d'écriture thésaurus. |
+| Term already in `* Conflicts` at the current Scope (unresolved), re-encountered | Do not touch any `* Aliases` shard — re-raise for arbitration (see "Conflict resolution"). |
 
 #### Write format per section
 

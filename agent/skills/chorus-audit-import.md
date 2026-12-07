@@ -402,7 +402,12 @@ Print a summary of all patches:
 Apply? [yes / abort]
 ```
 
-Require explicit `yes` confirmation before writing.
+**Mode autonome (`--autonomous` ou contexte webapp) :** ne jamais appeler `eca__ask_user`.
+Appliquer toutes les corrections ✅ silencieusement, logger la liste en sortie, continuer.
+⛔ `--autonomous` est activé automatiquement quand le terminal est ouvert depuis la webapp
+(directive `SKILL_CRITICAL_RULES` injectée par `terminal.js`).
+
+**Mode interactif (défaut) :** demander confirmation via `eca__ask_user` avant d'écrire.
 
 ### 4.3 Apply patches
 
