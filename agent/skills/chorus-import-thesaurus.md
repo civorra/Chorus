@@ -144,7 +144,7 @@ Ne jamais inventer d'autres noms de clés (`project_term`, `kb_type_element`, et
     {
       "term":          "<project term>",
       "type_element":  "<KB type_element>",
-      "confidence":    "certaine | confirmée",
+      "confidence":    "certaine | ✅ confirmed (validated via chorus-web <date> — project-scoped)",
       "source_import": "<import-report-NNN>"
     }
   ],
@@ -153,7 +153,7 @@ Ne jamais inventer d'autres noms de clés (`project_term`, `kb_type_element`, et
       "term":          "<project term>",
       "slot":          "<KB slot>",
       "value":         "<KB value>",
-      "confidence":    "certaine | confirmée",
+      "confidence":    "certaine | ✅ confirmed (validated via chorus-web <date> — project-scoped)",
       "source_import": "<import-report-NNN>"
     }
   ],
@@ -347,7 +347,19 @@ Pour chaque terme T, C = Scope de cet import :
 > Quand un hit Niveau 3 (`workspace/<C>/thesaurus.org § Aliases`) résout un terme
 > (steps 1–2), appliquer le mapping à la Frame JSON **ET** écrire l'entrée résolue dans
 > `<projId>.thesaurus.json § aliases_type_element` (ou `aliases_slot_values`) avec
-> `confidence: "confirmée"` et le `source_import` correspondant.
+> `confidence: "✅ confirmed (validated via chorus-web <date> — project-scoped)"` et le
+> `source_import` correspondant.
+> ⛔ **Ne jamais** écrire le texte brut `"confirmée"` dans la colonne `confidence` —
+> la webapp (`chorus-web.js § _pvThesOrigin`) ne reconnaît la provenance "confirmation
+> manuelle project-scoped" (et n'affiche le bouton ↩️ Annuler / badge 🔑 Projet) que
+> via le regex `/validated via chorus-web ([\d-]+)\s*—\s*project-scoped/` — un texte
+> libre comme `"confirmée"` est classé à tort comme résolution automatique d'import
+> (badge 📥, pas de bouton Annuler). Toute écriture d'une confirmation en session
+> (ENG-073 ci-dessus, ou toute résolution `⚠️ _a_confirmer`/Pending tranchée par
+> l'ingénieur en Phase 3) **doit** utiliser ce format texte exact, jamais un libellé
+> inventé. (Incident : sandbox `08-ANSSI-PG-083-CENTRIC`, projet
+> `project-import-1796719062742`, terme `PBKDF2-HMAC-SHA-512` — écrit avec
+> `confidence: "confirmée"`, bouton Annuler absent à tort côté webapp.)
 > ⛔ Ne **jamais** écrire de bloc custom dans le JSON projet pour tracer cette résolution
 > (`thesaurus_resolution_applied` ou tout équivalent inventé) — le `.thesaurus.json`
 > est l'unique emplacement canonique des décisions terminologiques.
