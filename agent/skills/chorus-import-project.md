@@ -994,18 +994,49 @@ Call MCP: chorus_thesaurus_lookup(sandbox, entity=C, term=T)
 **Alias confirmed (type_element ou slot value) — Niveau 2 (JSON projet) :**
 
 Les alignements confirmés (certains ou validés en session) sont écrits dans
-`workspace/<C>/<projId>.thesaurus.json` au format JSON existant :
+`workspace/<C>/<projId>.thesaurus.json` au format JSON existant.
+
+⛔ **FORMAT OBLIGATOIRE — `aliases_type_element` et `aliases_slot_values` sont des
+TABLEAUX JSON (`[...]`) d'entrées, jamais un objet indexé par terme (`{ "<terme>":
+{...} }`).** Incident constaté (sandbox 08-ANSSI-PG-083-CENTRIC, 2026-12-08) : une
+session a écrit `aliases_type_element` comme objet `{ "AES-128-CBC": {...}, ... }`
+au lieu du tableau attendu — `chorus/thesaurus.js § scanSandboxThesaurus` (webapp)
+plante alors avec `TypeError: .map is not a function` sur CE fichier, et **casse
+le scan thésaurus de TOUT le sandbox** (HTTP 500 sur `/api/sandboxes/:id/corpus`
+pour tous les projets, pas seulement celui fautif) — cf. KB webapp `pitfalls.org`
+§ P-23 pour le détail de l'incident et le fix défensif appliqué côté scanner.
+
+Format exact d'un fichier `.thesaurus.json` complet (chaque section = tableau,
+même avec une seule entrée ou vide) :
 
 ```json
 {
-  "term": "<project term>",
-  "type_element": "<KB type_element>",
-  "confidence": "certaine",
-  "source_import": "import-report-<NNN>"
+  "aliases_type_element": [
+    {
+      "term": "<project term>",
+      "type_element": "<KB type_element>",
+      "confidence": "certaine",
+      "source_import": "import-report-<NNN>"
+    }
+  ],
+  "aliases_slot_values": [
+    {
+      "term": "<project term>",
+      "slot": "<KB slot>",
+      "value": "<KB value>",
+      "confidence": "certaine",
+      "source_import": "import-report-<NNN>"
+    }
+  ],
+  "pending": [],
+  "out_of_scope": []
 }
 ```
 
-(pour `aliases_slot_values` : champs `term`, `slot`, `value`, `confidence`, `source_import`)
+Chaque nouvelle entrée confirmée s'**ajoute** (`push`) au tableau existant de la
+section concernée — ne jamais remplacer le tableau entier, ne jamais indexer par
+terme. Lire le fichier existant via `eca__read_file` avant toute écriture
+incrémentale pour vérifier sa structure actuelle.
 
 ⛔ **Le format org-row `| term | type_element | ✅ confirmed | ... |` ne doit plus être
 utilisé pour les Aliases dans `thesaurus.org`** — il est réservé à une éventuelle
