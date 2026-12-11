@@ -243,29 +243,102 @@ def main():
     text_pages   = sorted(p for p, t in classification.items() if t == 'text')
     vision_pages = sorted(p for p, t in classification.items() if t == 'vision')
 
-    # Fix B (ENG-098) — Expand vision_pages to adjacent pages to preserve
-    # cross-page table continuity. A table that starts on a vision page and
-    # continues on the next text page would otherwise be split across pipelines
-    # (pipe-table on page N, plain prose on page N+1). Force both to vision.
-    expanded = set(vision_pages)
-    for p in list(vision_pages):
-        if p - 1 in classification:
-            expanded.add(p - 1)
-        if p + 1 in classification:
-            expanded.add(p + 1)
-    vision_pages = sorted(expanded)
-    text_pages   = [p for p in sorted(classification) if p not in expanded]
-
+    # Fix B v2 (ENG-098) — Promote only the page immediately AFTER each vision
+    # page (never N-1). A table starting on vision page N and continuing on
+    # text page N+1 would otherwise be split across pipelines (pipe-table on N,
+    # plain prose on N+1). Hard cap: at most 30% of text_pages to avoid cascade
+    # on PDFs dense in figures (e.g. figure on page 1 → would promote page 2 → 3…).
     total = len(classification)
     print(f"[chorus-pdf]   → {len(text_pages)}/{total} text-only pages  (pdfminer)", file=sys.stderr)
-    print(f"[chorus-pdf]   → {len(vision_pages)}/{total} pages with figures/adjacents (vision LLM)", file=sys.stderr)
-    if len(expanded) > len(set(p for p, t in classification.items() if t == 'vision')):
-        n_added = len(expanded) - len([p for p, t in classification.items() if t == 'vision'])
-        print(f"[chorus-pdf]   → {n_added} adjacent page(s) promoted to vision for cross-page table continuity",
-              file=sys.stderr)
+    print(f"[chorus-pdf]   → {len(vision_pages)}/{total} pages with figures (vision LLM)", file=sys.stderr)
+    _candidates = {p + 1 for p in vision_pages
+                   if p + 1 in classification and classification[p + 1] == 'text'}
+    _cap_b = max(1, round(0.30 * len(text_pages)))
+    _to_promote_b = sorted(_candidates)[:_cap_b]
+    if _to_promote_b:
+        vision_pages = sorted(set(vision_pages) | set(_to_promote_b))
+        text_pages   = [p for p in sorted(classification) if p not in set(vision_pages)]
+        print(f"[chorus-pdf]   → {len(_to_promote_b)} page(s) promoted to vision "
+              f"(cross-page table continuity, cap={_cap_b}): {_to_promote_b}", file=sys.stderr)
     print("[chorus-pdf] ⚠️  Auto mode does not reconstruct vector tables (pdfplumber not invoked) — "
           "tables on text pages are flattened to plain text. Use --hybrid for table reconstruction.",
           file=sys.stderr)
+
+    # ── Phase 0.5 (ENG-099) — Document-level PDF profiling (0 API calls) ───
+    # Structural scan via pdfminer to characterise the PDF and emit a mode
+    # advisory. Never changes the classification — purely informational.
+    # Advisory heuristic (6 conditions, priority order):
+    #   1. rasterised_pct > 0.30 → --images  (scan PDF, no text layer)
+    #   2. rasterised_pct > 0.10 → --auto    (mixed scan+text)
+    #   3. vectorial_pct  > 0.20 AND figures_pct > 0.10 → --hybrid
+    #   4. vectorial_pct  > 0.20 AND figures_pct ≤ 0.10 → --hybrid
+    #   5. vectorial_pct  ≤ 0.10 AND figures_pct > 0.20 → --auto
+    #   6. text_pct > 0.90 AND vectorial_pct < 0.10     → text-only / auto
+    try:
+        from pdfminer.high_level import extract_pages as _ep
+        from pdfminer.layout import LAParams as _LP, LTCurve as _LC, LTFigure as _LF, LTTextBox as _LTB
+        _pv, _pf, _pr, _pt_cnt = 0, 0, 0, 0
+        for _, _layout in enumerate(_ep(PDF_PATH, laparams=_LP()), 1):
+            _els = list(_layout)
+            _ht = any(isinstance(e, _LTB) for e in _els)
+            _hc = any(isinstance(e, _LC)  for e in _els)
+            _hf = any(isinstance(e, _LF)  for e in _els)
+            if _ht:              _pt_cnt += 1
+            if _hc:              _pv     += 1
+            if _hf:              _pf     += 1
+            if not _ht and not _hc and not _hf: _pr += 1
+        _n = total
+        _r_pct = _pr / _n; _v_pct = _pv / _n; _f_pct = _pf / _n; _t_pct = _pt_cnt / _n
+        print(f"[chorus-pdf] Phase 0.5 — PDF profile ({_n} pages):", file=sys.stderr)
+        print(f"[chorus-pdf]   text pages      : {_pt_cnt}/{_n} ({_t_pct:.0%})", file=sys.stderr)
+        print(f"[chorus-pdf]   vectorial tables: {_pv}/{_n} ({_v_pct:.0%})", file=sys.stderr)
+        print(f"[chorus-pdf]   embedded figures: {_pf}/{_n} ({_f_pct:.0%})", file=sys.stderr)
+        print(f"[chorus-pdf]   rasterised pages: {_pr}/{_n} ({_r_pct:.0%})", file=sys.stderr)
+        if   _r_pct > 0.30:
+            _adv = "⚠️  >30% rasterised — recommended mode: --images"
+        elif _r_pct > 0.10:
+            _adv = "⚠️  >10% rasterised — recommended mode: --auto (page-by-page classification)"
+        elif _v_pct > 0.20 and _f_pct > 0.10:
+            _adv = "ℹ️  vectorial tables + figures — recommended mode: --hybrid (pdfplumber + vision)"
+        elif _v_pct > 0.20:
+            _adv = "ℹ️  vectorial tables, few figures — recommended mode: --hybrid (pdfplumber)"
+        elif _f_pct > 0.20:
+            _adv = "ℹ️  many figures, few vectorial tables — recommended mode: --auto (vision)"
+        else:
+            _adv = "ℹ️  text-dominant PDF — current mode (--auto) is appropriate"
+        print(f"[chorus-pdf]   {_adv}", file=sys.stderr)
+    except Exception as _e:
+        print(f"[chorus-pdf] Phase 0.5 — profiling skipped: {_e}", file=sys.stderr)
+
+    # ── Phase 0.6 (ENG-099) — Borderless-table page promotion ──────────────
+    # Text pages whose layout hides tables (no LTCurve borders, whitespace-only
+    # column separation) are invisible to pdfminer. Three complementary signals
+    # promote a text page to vision so Claude can reconstruct the table from the
+    # rendered image:
+    #   S1 — "Annexe N" section heading (annexes almost always contain tables)
+    #   S2 — ALL-CAPS line ≥ 10 chars (typical borderless table column header)
+    #   S3 — ≥ 2 measurement lines (pattern: digit + unit, e.g. "1,40 m")
+    # Hard cap: at most 50% of remaining text_pages to avoid over-promotion.
+    import re as _re
+    _S1 = _re.compile(r'^\s*Annex[e]?\s+\d+', _re.MULTILINE)
+    _S2 = _re.compile(r'^[A-ZÀÂÉÈÊËÎÏÔÙÛÜÇ\s\-]{10,}$', _re.MULTILINE)
+    _S3 = _re.compile(r'\d+[,\.]\d+\s*m[m²]?')
+    _bl_cap = max(1, len(text_pages) // 2)
+    _bl_promoted = []
+    for _pnum in list(text_pages):
+        if len(_bl_promoted) >= _bl_cap:
+            break
+        _pt = extract_text_page(PDF_PATH, _pnum)
+        _s1 = bool(_S1.search(_pt))
+        _s2 = len(_S2.findall(_pt)) >= 1
+        _s3 = len(_S3.findall(_pt)) >= 2
+        if _s1 or (_s2 and _s3):
+            _bl_promoted.append(_pnum)
+    if _bl_promoted:
+        vision_pages = sorted(set(vision_pages) | set(_bl_promoted))
+        text_pages   = [p for p in text_pages if p not in _bl_promoted]
+        print(f"[chorus-pdf] Phase 0.6 — {len(_bl_promoted)} text page(s) promoted to vision "
+              f"(borderless table signals S1/S2/S3): {_bl_promoted}", file=sys.stderr)
 
     results = {}
 
