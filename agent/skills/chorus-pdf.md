@@ -171,23 +171,65 @@ def probe_claude(api_key):
         return False      # network error, timeout
 ```
 
-### 0.0.3 Decision table
+### 0.0.3 Decision table + profile-based mode selection (ENG-100)
 
-| `ANTHROPIC_API_KEY` | Probe result | Mode activated | Message |
-|---|---|---|---|
-| absent | — | text | `No ANTHROPIC_API_KEY — text mode.` |
-| present | ✅ valid | **auto** | `ANTHROPIC_API_KEY detected — Claude available ✅ — auto mode activated.` |
-| present | ❌ invalid (401/403) | text | `ANTHROPIC_API_KEY set but key is invalid (HTTP 4xx) — falling back to text mode.` |
-| present | ❌ unreachable | text | `Claude unreachable (network error) — falling back to text mode.` |
-| present | ⚠️ throttled (429/529) | **auto** | `ANTHROPIC_API_KEY detected — Claude available (throttled) ✅ — auto mode activated.` |
+**Step 1 — API key / probe decision:**
 
-Print the selected mode to stderr before proceeding to Phase 0.1.
+| `ANTHROPIC_API_KEY` | Probe result | Action |
+|---|---|---|
+| absent | — | mode = `text` · print `No ANTHROPIC_API_KEY — text mode.` · skip profile |
+| present | ✅ valid or ⚠️ throttled | proceed to Step 2 (profile) |
+| present | ❌ invalid (401/403) | mode = `text` · print `key is invalid — falling back to text mode.` · skip profile |
+| present | ❌ unreachable | mode = `text` · print `Claude unreachable — falling back to text mode.` · skip profile |
+
+**Step 2 — PDF profile-based mode selection (only when API key is valid):**
+
+Run `profile_pdf(PDF_PATH)` (the same pdfminer scan as Phase 0.5 — 0 API calls, < 3 s):
+
+```python
+def profile_pdf(pdf_path):
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import LAParams, LTCurve, LTFigure, LTTextBox
+    n, pv, pf, pr, pt = 0, 0, 0, 0, 0
+    for _, layout in enumerate(extract_pages(pdf_path, laparams=LAParams()), 1):
+        els = list(layout)
+        ht = any(isinstance(e, LTTextBox) for e in els)
+        hc = any(isinstance(e, LTCurve)   for e in els)
+        hf = any(isinstance(e, LTFigure)  for e in els)
+        n += 1
+        if ht: pt += 1
+        if hc: pv += 1
+        if hf: pf += 1
+        if not ht and not hc and not hf: pr += 1
+    return dict(n=n, rast=pr/n, vec=pv/n, fig=pf/n, txt=pt/n) if n else {}
+```
+
+Apply the **6-condition heuristic** (priority order):
+
+| Condition | Mode sélectionné | Raison |
+|---|---|---|
+| `rast > 0.30` | `--images` | Scan PDF — aucune couche texte |
+| `rast > 0.10` | `--auto` | Mix scan + texte — auto classe page par page |
+| `vec > 0.20` AND `fig > 0.10` | `--hybrid` | Tableaux vectoriels + figures |
+| `vec > 0.20` | `--hybrid` | Tableaux vectoriels sans figures |
+| `fig > 0.20` | `--auto` | Nombreuses figures — vision pleine page |
+| sinon | `--hybrid` | Défaut conservateur (pdfminer + vision ciblée) |
+
+Log the selected mode **before** proceeding:
+```
+[chorus-pdf] Phase 0.0 — PDF profile: rast=X% vec=Y% fig=Z%
+[chorus-pdf] Phase 0.0 — Mode auto-sélectionné : --<mode> (<raison>)
+```
+
+Then activate the selected mode exactly as if the user had passed the corresponding flag.
 
 > ⚠️ **Explicit flags always take precedence.**
-> `--auto`, `--hybrid` and `--images` bypass Phase 0.0 (no mode negotiation), but each
-> performs its own **pre-flight key check at module level** — absence → `sys.exit(1)` immediately,
-> presence → `_probe_claude()` validates the key before any PDF processing starts.
-> Phase 0.0 is only entered when the user provides no mode flag.
+> `--auto`, `--hybrid` and `--images` bypass Phase 0.0 entirely (no probe, no profile).
+> Each performs its own pre-flight key check at module level.
+> Phase 0.0 is only entered when the user provides **no mode flag**.
+
+> ℹ️ **Fallback si profile_pdf() échoue** (pdfminer non installé, PDF corrompu…) :
+> `mode = '--hybrid'` (défaut conservateur) + log `Phase 0.0 — profiling failed: <err>`.
 
 ## Phase 0 — Resolve inputs
 

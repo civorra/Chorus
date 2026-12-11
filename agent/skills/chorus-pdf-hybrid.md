@@ -554,6 +554,33 @@ def main():
         print(f"[chorus-pdf]   → {n_borderless} borderless table(s) will be extracted "
               "via pdftotext -layout fallback (§1.4d)", file=sys.stderr)
 
+    # ── Phase 0.5 (ENG-100) — Document-level profiling ────────────────────────
+    # Derives the profiling stats from the analyse_pages() data already in
+    # memory — no second pdfminer pass. Advisory only: does not change the
+    # behaviour of --hybrid mode.
+    _n_text_p = sum(1 for _p in pages.values() if _p.get('page_texts'))
+    _n_rast_p = total - _n_text_p
+    _r_pct = _n_rast_p / total if total else 0
+    _v_pct = n_with_tbl / total if total else 0
+    _f_pct = n_with_fig / total if total else 0
+    _t_pct = _n_text_p / total if total else 0
+    print(f"[chorus-pdf] Phase 0.5 — PDF profile ({total} pages):", file=sys.stderr)
+    print(f"[chorus-pdf]   text pages      : {_n_text_p}/{total} ({_t_pct:.0%})", file=sys.stderr)
+    print(f"[chorus-pdf]   vectorial tables: {n_with_tbl}/{total} ({_v_pct:.0%})", file=sys.stderr)
+    print(f"[chorus-pdf]   embedded figures: {n_with_fig}/{total} ({_f_pct:.0%})", file=sys.stderr)
+    print(f"[chorus-pdf]   rasterised pages: {_n_rast_p}/{total} ({_r_pct:.0%})", file=sys.stderr)
+    if   _r_pct > 0.30:
+        _adv_h = "⚠️  >30% rasterised — recommended mode for a fresh run: --images"
+    elif _r_pct > 0.10:
+        _adv_h = "⚠️  >10% rasterised — recommended mode: --auto (page-by-page classification)"
+    elif _v_pct > 0.20:
+        _adv_h = "ℹ️  vectorial tables detected — current mode (--hybrid) is optimal"
+    elif _f_pct > 0.20:
+        _adv_h = "ℹ️  many figures — current mode (--hybrid) is appropriate"
+    else:
+        _adv_h = "ℹ️  text-dominant PDF — current mode (--hybrid) is appropriate"
+    print(f"[chorus-pdf]   {_adv_h}", file=sys.stderr)
+
     # --- nohup gate -----------------------------------------------------------
     NOHUP_THRESHOLD = 15
     force = os.environ.get("CHORUS_PDF_FORCE", "") == "1"
