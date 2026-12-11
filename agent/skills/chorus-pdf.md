@@ -105,28 +105,19 @@ Its goal: activate `--hybrid` automatically if Claude is available.
 
 ### 0.0.1 Check API key presence
 
-```python
-# Résolution de la clé — 3 sources dans l'ordre de priorité :
-#   1. Variable d'env ANTHROPIC_API_KEY (hôte via claude-python, ou API-key mode)
-#   2. Secret Docker  /run/secrets/anthropic_api_key  (container chorus-web)
-#   3. Fichier hôte   ~/.config/anthropic/api_key     (dev local)
-import os
-from pathlib import Path
+> ⛔ **ECA must run the shell command below** (`eca__shell_command`) — do NOT infer key
+> availability from the conversation context or environment. `ANTHROPIC_API_KEY` is never
+> set globally (see AGENTS.md); the key lives in a file or Docker secret.
 
-API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
-if not API_KEY:
-    for _kf in ["/run/secrets/anthropic_api_key",
-                str(Path.home() / ".config/anthropic/api_key")]:
-        if Path(_kf).exists():
-            API_KEY = Path(_kf).read_text().strip()
-            if API_KEY:
-                break
-
-if not API_KEY:
-    # No key found anywhere → stay in text mode, skip probe
-    mode = "text"
-    print("[chorus-pdf] No ANTHROPIC_API_KEY — text mode.", file=sys.stderr)
+```bash
+_k=$(printenv ANTHROPIC_API_KEY 2>/dev/null); \
+[ -z "$_k" ] && [ -f /run/secrets/anthropic_api_key ] && _k=$(cat /run/secrets/anthropic_api_key 2>/dev/null); \
+[ -z "$_k" ] && [ -f "$HOME/.config/anthropic/api_key" ] && _k=$(cat "$HOME/.config/anthropic/api_key" 2>/dev/null); \
+[ -n "$_k" ] && echo "KEY_FOUND" || echo "NO_KEY"
 ```
+
+- Output `KEY_FOUND` → proceed to 0.0.2 (probe) then 0.0.3 (profile).
+- Output `NO_KEY`    → `mode = "text"`, log `[chorus-pdf] No ANTHROPIC_API_KEY — text mode.`, skip to Phase 0.1.
 
 If a key is present → proceed to 0.0.2.
 
