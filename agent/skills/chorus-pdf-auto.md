@@ -267,6 +267,73 @@ def main():
           "tables on text pages are flattened to plain text. Use --hybrid for table reconstruction.",
           file=sys.stderr)
 
+    # ── Phase 0.5 (ENG-099) — Document-level profiling (0 API calls) ───────
+    # Quick structural scan to characterise the PDF and log a mode advisory.
+    # Does not change any classification — purely informational.
+    _prof_rasterised = sum(1 for p, t in classification.items() if t == 'vision'
+                           and not any(True for _ in []))  # refined below
+    try:
+        from pdfminer.high_level import extract_pages as _ep
+        from pdfminer.layout import LAParams as _LP, LTCurve as _LC, LTFigure as _LF
+        _prof_vector_tables = 0   # pages with LTCurve suggesting drawn table borders
+        _prof_figures       = 0   # pages with LTFigure (croppable images)
+        _prof_rasterised    = 0   # pages with no text, curve, or figure
+        for _pnum, _layout in enumerate(_ep(PDF_PATH, laparams=_LP()), 1):
+            _els = list(_layout)
+            _has_text   = any(hasattr(e, 'get_text') for e in _els)
+            _has_curves = any(isinstance(e, _LC) for e in _els)
+            _has_fig    = any(isinstance(e, _LF) for e in _els)
+            if _has_curves: _prof_vector_tables += 1
+            if _has_fig:    _prof_figures       += 1
+            if not _has_text and not _has_curves and not _has_fig:
+                _prof_rasterised += 1
+        _total = len(classification)
+        print(f"[chorus-pdf] Phase 0.5 — PDF profile ({_total} pages):", file=sys.stderr)
+        print(f"[chorus-pdf]   vectorial tables : {_prof_vector_tables}/{_total} pages", file=sys.stderr)
+        print(f"[chorus-pdf]   embedded figures : {_prof_figures}/{_total} pages", file=sys.stderr)
+        print(f"[chorus-pdf]   rasterised pages : {_prof_rasterised}/{_total} pages", file=sys.stderr)
+        if _prof_rasterised / _total > 0.3:
+            print("[chorus-pdf]   ⚠️  Advisory: >30% rasterised pages — consider --images mode",
+                  file=sys.stderr)
+        elif _prof_vector_tables / _total > 0.2:
+            print("[chorus-pdf]   ℹ️  Advisory: vectorial tables detected — --hybrid would use "
+                  "pdfplumber for better pipe-table reconstruction", file=sys.stderr)
+        else:
+            print("[chorus-pdf]   ℹ️  Advisory: text-dominant PDF — auto mode is appropriate",
+                  file=sys.stderr)
+    except Exception as _e:
+        print(f"[chorus-pdf] Phase 0.5 — profiling skipped ({_e})", file=sys.stderr)
+
+    # ── Phase 0.6 (ENG-099) — Borderless-table page promotion ──────────────
+    # Text pages whose layout hides tables (no LTCurve borders, whitespace-only
+    # column separation) are invisible to pdfminer. Three complementary signals
+    # promote a text page to vision so Claude can reconstruct the table from the
+    # rendered image:
+    #   S1 — "Annexe N" section heading (annexes almost always contain tables)
+    #   S2 — ALL-CAPS line ≥ 10 chars (typical borderless table column header)
+    #   S3 — ≥ 2 measurement lines (pattern: digit + unit, e.g. "1,40 m")
+    # Hard cap: at most 50% of remaining text_pages to avoid over-promotion.
+    import re as _re
+    _S1 = _re.compile(r'^\s*Annex[e]?\s+\d+', _re.MULTILINE)
+    _S2 = _re.compile(r'^[A-ZÀÂÉÈÊËÎÏÔÙÛÜÇ\s\-]{10,}$', _re.MULTILINE)
+    _S3 = _re.compile(r'\d+[,\.]\d+\s*m[m²]?')
+    _bl_cap = max(1, len(text_pages) // 2)
+    _bl_promoted = []
+    for _pnum in list(text_pages):
+        if len(_bl_promoted) >= _bl_cap:
+            break
+        _pt = extract_text_page(PDF_PATH, _pnum)
+        _s1 = bool(_S1.search(_pt))
+        _s2 = len(_S2.findall(_pt)) >= 1
+        _s3 = len(_S3.findall(_pt)) >= 2
+        if _s1 or (_s2 and _s3):
+            _bl_promoted.append(_pnum)
+    if _bl_promoted:
+        vision_pages = sorted(set(vision_pages) | set(_bl_promoted))
+        text_pages   = [p for p in text_pages if p not in _bl_promoted]
+        print(f"[chorus-pdf] Phase 0.6 — {len(_bl_promoted)} text page(s) promoted to vision "
+              f"(borderless table signals S1/S2/S3): {_bl_promoted}", file=sys.stderr)
+
     results = {}
 
     # --- Text pages ---
