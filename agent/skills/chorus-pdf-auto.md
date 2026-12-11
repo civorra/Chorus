@@ -242,9 +242,27 @@ def main():
     classification = classify_pages(PDF_PATH)
     text_pages   = sorted(p for p, t in classification.items() if t == 'text')
     vision_pages = sorted(p for p, t in classification.items() if t == 'vision')
+
+    # Fix B (ENG-098) — Expand vision_pages to adjacent pages to preserve
+    # cross-page table continuity. A table that starts on a vision page and
+    # continues on the next text page would otherwise be split across pipelines
+    # (pipe-table on page N, plain prose on page N+1). Force both to vision.
+    expanded = set(vision_pages)
+    for p in list(vision_pages):
+        if p - 1 in classification:
+            expanded.add(p - 1)
+        if p + 1 in classification:
+            expanded.add(p + 1)
+    vision_pages = sorted(expanded)
+    text_pages   = [p for p in sorted(classification) if p not in expanded]
+
     total = len(classification)
     print(f"[chorus-pdf]   → {len(text_pages)}/{total} text-only pages  (pdfminer)", file=sys.stderr)
-    print(f"[chorus-pdf]   → {len(vision_pages)}/{total} pages with figures (vision LLM)", file=sys.stderr)
+    print(f"[chorus-pdf]   → {len(vision_pages)}/{total} pages with figures/adjacents (vision LLM)", file=sys.stderr)
+    if len(expanded) > len(set(p for p, t in classification.items() if t == 'vision')):
+        n_added = len(expanded) - len([p for p, t in classification.items() if t == 'vision'])
+        print(f"[chorus-pdf]   → {n_added} adjacent page(s) promoted to vision for cross-page table continuity",
+              file=sys.stderr)
     print("[chorus-pdf] ⚠️  Auto mode does not reconstruct vector tables (pdfplumber not invoked) — "
           "tables on text pages are flattened to plain text. Use --hybrid for table reconstruction.",
           file=sys.stderr)
@@ -281,6 +299,31 @@ def main():
                 results.update(parsed)
                 print(f"[chorus-pdf]   → {sum(len(t) for t in parsed.values())} chars",
                       file=sys.stderr)
+
+                # Fix A (ENG-098) — Retry pages missing from Claude's response.
+                # When max_tokens is exhausted mid-chunk, later pages are silently
+                # dropped. The existing retry only handles HTTP errors (429/529).
+                # This retry re-sends each missing page individually (1 page = 1
+                # call) to avoid token pressure from multi-image messages.
+                missing = [p for p in chunk if 'WARNING' in results.get(p, 'WARNING')]
+                if missing:
+                    print(f"[chorus-pdf] ⚠️  {len(missing)} page(s) missing from chunk response "
+                          f"({missing}) — retrying solo ...", file=sys.stderr)
+                    for p in missing:
+                        try:
+                            solo_png  = render_page(PDF_PATH, p, tmpdir)
+                            solo_resp = call_claude([(p, solo_png)])
+                            solo_parsed = split_page_markers(solo_resp, [p])
+                            if 'WARNING' not in solo_parsed.get(p, 'WARNING'):
+                                results[p] = solo_parsed[p]
+                                print(f"[chorus-pdf]   ✅ Page {p} recovered on solo retry",
+                                      file=sys.stderr)
+                            else:
+                                print(f"[chorus-pdf]   ❌ Page {p} still missing after solo retry",
+                                      file=sys.stderr)
+                        except Exception as e:
+                            print(f"[chorus-pdf]   ❌ Solo retry for page {p} failed: {e}",
+                                  file=sys.stderr)
 
     # --- Assemble in page order ---
     if vision_pages:
