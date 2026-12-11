@@ -54,13 +54,21 @@ CHUNK_SIZE  = 5
 DPI         = 150
 MAX_RETRIES = 4
 API_KEY     = os.environ.get("ANTHROPIC_API_KEY", "")
+if not API_KEY:
+    from pathlib import Path
+    for _kf in ["/run/secrets/anthropic_api_key",
+                str(Path.home() / ".config/anthropic/api_key")]:
+        if Path(_kf).exists():
+            API_KEY = Path(_kf).read_text().strip()
+            if API_KEY:
+                break
 API_URL     = "https://api.anthropic.com/v1/messages"
 
 # ── Pre-flight API key check (explicit --auto: no silent fallback) ─────────
 if not API_KEY:
     print("⛔ [chorus-pdf] ANTHROPIC_API_KEY not set — --auto requires Claude vision.\n"
-          "   Set ANTHROPIC_API_KEY (see ~/.config/anthropic/api_key) or omit --auto\n"
-          "   to use automatic text-only fallback.",
+          "   Set ANTHROPIC_API_KEY or ensure ~/.config/anthropic/api_key exists.\n"
+          "   Omit --auto to use automatic text-only fallback.",
           file=sys.stderr)
     sys.exit(1)
 

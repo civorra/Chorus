@@ -40,6 +40,14 @@ CHUNK_SIZE  = 5
 DPI         = 150
 MAX_RETRIES = 4
 API_KEY     = os.environ.get("ANTHROPIC_API_KEY", "")
+if not API_KEY:
+    from pathlib import Path
+    for _kf in ["/run/secrets/anthropic_api_key",
+                str(Path.home() / ".config/anthropic/api_key")]:
+        if Path(_kf).exists():
+            API_KEY = Path(_kf).read_text().strip()
+            if API_KEY:
+                break
 API_URL     = "https://api.anthropic.com/v1/messages"
 
 def _log_environment():
