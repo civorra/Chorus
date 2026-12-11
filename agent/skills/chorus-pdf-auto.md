@@ -243,66 +243,72 @@ def main():
     text_pages   = sorted(p for p, t in classification.items() if t == 'text')
     vision_pages = sorted(p for p, t in classification.items() if t == 'vision')
 
-    # Fix B (ENG-098) — Expand vision_pages to adjacent pages to preserve
-    # cross-page table continuity. A table that starts on a vision page and
-    # continues on the next text page would otherwise be split across pipelines
-    # (pipe-table on page N, plain prose on page N+1). Force both to vision.
-    expanded = set(vision_pages)
-    for p in list(vision_pages):
-        if p - 1 in classification:
-            expanded.add(p - 1)
-        if p + 1 in classification:
-            expanded.add(p + 1)
-    vision_pages = sorted(expanded)
-    text_pages   = [p for p in sorted(classification) if p not in expanded]
-
+    # Fix B v2 (ENG-098) — Promote only the page immediately AFTER each vision
+    # page (never N-1). A table starting on vision page N and continuing on
+    # text page N+1 would otherwise be split across pipelines (pipe-table on N,
+    # plain prose on N+1). Hard cap: at most 30% of text_pages to avoid cascade
+    # on PDFs dense in figures (e.g. figure on page 1 → would promote page 2 → 3…).
     total = len(classification)
     print(f"[chorus-pdf]   → {len(text_pages)}/{total} text-only pages  (pdfminer)", file=sys.stderr)
-    print(f"[chorus-pdf]   → {len(vision_pages)}/{total} pages with figures/adjacents (vision LLM)", file=sys.stderr)
-    if len(expanded) > len(set(p for p, t in classification.items() if t == 'vision')):
-        n_added = len(expanded) - len([p for p, t in classification.items() if t == 'vision'])
-        print(f"[chorus-pdf]   → {n_added} adjacent page(s) promoted to vision for cross-page table continuity",
-              file=sys.stderr)
+    print(f"[chorus-pdf]   → {len(vision_pages)}/{total} pages with figures (vision LLM)", file=sys.stderr)
+    _candidates = {p + 1 for p in vision_pages
+                   if p + 1 in classification and classification[p + 1] == 'text'}
+    _cap_b = max(1, round(0.30 * len(text_pages)))
+    _to_promote_b = sorted(_candidates)[:_cap_b]
+    if _to_promote_b:
+        vision_pages = sorted(set(vision_pages) | set(_to_promote_b))
+        text_pages   = [p for p in sorted(classification) if p not in set(vision_pages)]
+        print(f"[chorus-pdf]   → {len(_to_promote_b)} page(s) promoted to vision "
+              f"(cross-page table continuity, cap={_cap_b}): {_to_promote_b}", file=sys.stderr)
     print("[chorus-pdf] ⚠️  Auto mode does not reconstruct vector tables (pdfplumber not invoked) — "
           "tables on text pages are flattened to plain text. Use --hybrid for table reconstruction.",
           file=sys.stderr)
 
-    # ── Phase 0.5 (ENG-099) — Document-level profiling (0 API calls) ───────
-    # Quick structural scan to characterise the PDF and log a mode advisory.
-    # Does not change any classification — purely informational.
-    _prof_rasterised = sum(1 for p, t in classification.items() if t == 'vision'
-                           and not any(True for _ in []))  # refined below
+    # ── Phase 0.5 (ENG-099) — Document-level PDF profiling (0 API calls) ───
+    # Structural scan via pdfminer to characterise the PDF and emit a mode
+    # advisory. Never changes the classification — purely informational.
+    # Advisory heuristic (6 conditions, priority order):
+    #   1. rasterised_pct > 0.30 → --images  (scan PDF, no text layer)
+    #   2. rasterised_pct > 0.10 → --auto    (mixed scan+text)
+    #   3. vectorial_pct  > 0.20 AND figures_pct > 0.10 → --hybrid
+    #   4. vectorial_pct  > 0.20 AND figures_pct ≤ 0.10 → --hybrid
+    #   5. vectorial_pct  ≤ 0.10 AND figures_pct > 0.20 → --auto
+    #   6. text_pct > 0.90 AND vectorial_pct < 0.10     → text-only / auto
     try:
         from pdfminer.high_level import extract_pages as _ep
-        from pdfminer.layout import LAParams as _LP, LTCurve as _LC, LTFigure as _LF
-        _prof_vector_tables = 0   # pages with LTCurve suggesting drawn table borders
-        _prof_figures       = 0   # pages with LTFigure (croppable images)
-        _prof_rasterised    = 0   # pages with no text, curve, or figure
-        for _pnum, _layout in enumerate(_ep(PDF_PATH, laparams=_LP()), 1):
+        from pdfminer.layout import LAParams as _LP, LTCurve as _LC, LTFigure as _LF, LTTextBox as _LTB
+        _pv, _pf, _pr, _pt_cnt = 0, 0, 0, 0
+        for _, _layout in enumerate(_ep(PDF_PATH, laparams=_LP()), 1):
             _els = list(_layout)
-            _has_text   = any(hasattr(e, 'get_text') for e in _els)
-            _has_curves = any(isinstance(e, _LC) for e in _els)
-            _has_fig    = any(isinstance(e, _LF) for e in _els)
-            if _has_curves: _prof_vector_tables += 1
-            if _has_fig:    _prof_figures       += 1
-            if not _has_text and not _has_curves and not _has_fig:
-                _prof_rasterised += 1
-        _total = len(classification)
-        print(f"[chorus-pdf] Phase 0.5 — PDF profile ({_total} pages):", file=sys.stderr)
-        print(f"[chorus-pdf]   vectorial tables : {_prof_vector_tables}/{_total} pages", file=sys.stderr)
-        print(f"[chorus-pdf]   embedded figures : {_prof_figures}/{_total} pages", file=sys.stderr)
-        print(f"[chorus-pdf]   rasterised pages : {_prof_rasterised}/{_total} pages", file=sys.stderr)
-        if _prof_rasterised / _total > 0.3:
-            print("[chorus-pdf]   ⚠️  Advisory: >30% rasterised pages — consider --images mode",
-                  file=sys.stderr)
-        elif _prof_vector_tables / _total > 0.2:
-            print("[chorus-pdf]   ℹ️  Advisory: vectorial tables detected — --hybrid would use "
-                  "pdfplumber for better pipe-table reconstruction", file=sys.stderr)
+            _ht = any(isinstance(e, _LTB) for e in _els)
+            _hc = any(isinstance(e, _LC)  for e in _els)
+            _hf = any(isinstance(e, _LF)  for e in _els)
+            if _ht:              _pt_cnt += 1
+            if _hc:              _pv     += 1
+            if _hf:              _pf     += 1
+            if not _ht and not _hc and not _hf: _pr += 1
+        _n = total
+        _r_pct = _pr / _n; _v_pct = _pv / _n; _f_pct = _pf / _n; _t_pct = _pt_cnt / _n
+        print(f"[chorus-pdf] Phase 0.5 — PDF profile ({_n} pages):", file=sys.stderr)
+        print(f"[chorus-pdf]   text pages      : {_pt_cnt}/{_n} ({_t_pct:.0%})", file=sys.stderr)
+        print(f"[chorus-pdf]   vectorial tables: {_pv}/{_n} ({_v_pct:.0%})", file=sys.stderr)
+        print(f"[chorus-pdf]   embedded figures: {_pf}/{_n} ({_f_pct:.0%})", file=sys.stderr)
+        print(f"[chorus-pdf]   rasterised pages: {_pr}/{_n} ({_r_pct:.0%})", file=sys.stderr)
+        if   _r_pct > 0.30:
+            _adv = "⚠️  >30% rasterised — recommended mode: --images"
+        elif _r_pct > 0.10:
+            _adv = "⚠️  >10% rasterised — recommended mode: --auto (page-by-page classification)"
+        elif _v_pct > 0.20 and _f_pct > 0.10:
+            _adv = "ℹ️  vectorial tables + figures — recommended mode: --hybrid (pdfplumber + vision)"
+        elif _v_pct > 0.20:
+            _adv = "ℹ️  vectorial tables, few figures — recommended mode: --hybrid (pdfplumber)"
+        elif _f_pct > 0.20:
+            _adv = "ℹ️  many figures, few vectorial tables — recommended mode: --auto (vision)"
         else:
-            print("[chorus-pdf]   ℹ️  Advisory: text-dominant PDF — auto mode is appropriate",
-                  file=sys.stderr)
+            _adv = "ℹ️  text-dominant PDF — current mode (--auto) is appropriate"
+        print(f"[chorus-pdf]   {_adv}", file=sys.stderr)
     except Exception as _e:
-        print(f"[chorus-pdf] Phase 0.5 — profiling skipped ({_e})", file=sys.stderr)
+        print(f"[chorus-pdf] Phase 0.5 — profiling skipped: {_e}", file=sys.stderr)
 
     # ── Phase 0.6 (ENG-099) — Borderless-table page promotion ──────────────
     # Text pages whose layout hides tables (no LTCurve borders, whitespace-only

@@ -298,6 +298,58 @@ Derive the slug and extension based on mode:
 - Otherwise → strip leading `NNN-` prefix and `.pdf` extension from the input filename,
   then append the mode suffix
 
+## Phase 0.5 — PDF profiling (ENG-099, auto mode only)
+
+> **Scope:** this phase runs only in `--auto` mode (embedded in the generated
+> script). In `--hybrid` and `--images` modes it is deferred to a future ticket.
+
+After `classify_pages()` and Fix B v2 (adjacent promotion), the script performs
+a lightweight structural scan via pdfminer (0 API calls, < 3 s on 50-page PDFs)
+to characterise the document and emit a **mode advisory** in the extraction log.
+
+**Four counters** (per page, non-exclusive):
+
+| Counter | Meaning |
+|---|---|
+| `text_pct` | Pages with ≥1 `LTTextBox` |
+| `vectorial_pct` | Pages with ≥1 `LTCurve` (drawn table borders) |
+| `figures_pct` | Pages with ≥1 `LTFigure` (croppable image) |
+| `rasterised_pct` | Pages with none of the above (scan / full-page raster) |
+
+**Advisory heuristic (6 conditions, priority order):**
+
+| Condition | Recommended mode | Reason |
+|---|---|---|
+| `rasterised_pct > 0.30` | `--images` | Scan PDF — no text layer, only vision pleine page |
+| `rasterised_pct > 0.10` | `--auto` | Mixed scan+text — auto classifies page by page |
+| `vectorial_pct > 0.20` AND `figures_pct > 0.10` | `--hybrid` | Vectorial tables + embedded figures |
+| `vectorial_pct > 0.20` AND `figures_pct ≤ 0.10` | `--hybrid` | Vectorial tables, no figures |
+| `vectorial_pct ≤ 0.10` AND `figures_pct > 0.20` | `--auto` | Many figures, few vectorial tables |
+| `text_pct > 0.90` AND `vectorial_pct < 0.10` | auto (current) | Text-dominant — auto is appropriate |
+
+The advisory is **informational only** — it does not change the mode mid-run.
+If the advisory recommends a different mode, re-run with that flag.
+
+> **Future work (ENG-100):** automatic mode selection in default invocation
+> (no explicit flag) based on this profile — deferred to avoid breaking changes.
+
+## Phase 0.6 — Borderless-table page promotion (ENG-099, auto mode only)
+
+> **Scope:** auto mode only, embedded in the generated script after Phase 0.5.
+
+Text pages whose tables have no vector borders (whitespace-aligned columns) are
+invisible to pdfminer. Three complementary signals promote such pages to vision
+so Claude reconstructs the table as pipe Markdown:
+
+| Signal | Pattern |
+|---|---|
+| **S1** | `Annex[e] N` heading (annexes almost always contain tables) |
+| **S2** | ALL-CAPS line ≥ 10 chars (typical borderless table column header) |
+| **S3** | ≥ 2 measurement lines (`\d+[,.]\d+\s*m[m²]?`) |
+
+Promotion rule: `S1` alone, or `S2 AND S3` together.
+Hard cap: at most 50% of remaining `text_pages` to avoid over-promotion.
+
 ## Phase 1 — PDF assessment
 
 ### 1.1 Count pages
