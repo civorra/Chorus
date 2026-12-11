@@ -194,6 +194,40 @@ Each control below produces one row of the validation table (§ Phase 3).
 Severity: `❌` (fails `--strict`), `⚠️` (warning, does not fail `--strict`
 unless escalated by a specific rule noted below).
 
+### 2.0 Pages manquantes chorus-pdf — ENG-098 ⛔ PRIORITAIRE
+
+**Ce check s'exécute en premier, avant tout autre contrôle.**
+
+Scan `<output.md>` pour les marqueurs produits par `chorus-pdf` auto/hybrid
+quand l'API Claude ne retourne pas de contenu pour une page :
+
+```python
+import re
+missing = re.findall(
+    r'\[WARNING: page (\d+) not found in Claude response\]',
+    output_text
+)
+```
+
+- `❌` **immédiat** si `missing` est non vide — une ou plusieurs pages
+  entières ont été perdues lors de l'extraction PDF. Le verdict est
+  `❌` même si `--strict` n'est pas passé (sévérité maximale : corruption
+  silencieuse de corpus).
+- Libellé du contrôle dans la table de synthèse :
+  `Pages manquantes (chorus-pdf WARNING)`
+- Détail : `{len(missing)} page(s) manquante(s) : {', '.join(missing)}`
+
+> **Pourquoi prioritaire :** une page manquante invalide tous les compteurs
+> suivants (§2.1 sections, §2.2 tables, §2.5 mots). Un ratio 0.95 calculé
+> sur un document amputé d'une page entière est un faux positif structurel.
+> Signaler immédiatement et demander une ré-extraction avant tout autre
+> diagnostic.
+>
+> **Remédiation :** relancer `chorus-pdf` sur le même fichier — le Fix A
+> (ENG-098) ajoute un retry solo automatique pour les pages manquantes.
+> Si la page reste manquante après retry, le PDF contient probablement une
+> page blanche ou entièrement graphique — vérifier manuellement.
+
 ### 2.1 Complétude sections
 
 Count headings (`#`, `##`, …, or `Table N`/`Figure N` style markers) in
@@ -539,6 +573,7 @@ Mode: --strict / (none)
 
 | Contrôle | Statut | Détail |
 |---|---|---|
+| Pages manquantes (chorus-pdf WARNING) | ✅ | No [WARNING: page N not found] detected |
 | Complétude sections | ✅ | 12/12 headings matched |
 | Tableaux — validité syntaxique | ✅ | 4 pipe tables, all consistent |
 | Tableaux — comptage vs source | ❌ | Source: 9 "Table N" headings — Output: 3 pipe tables. Missing: Table 1, Table 4, Table 5, Table 6, Table 7, Table 8, Table 9 |
