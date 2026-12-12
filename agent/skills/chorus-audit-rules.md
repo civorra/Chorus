@@ -348,6 +348,12 @@ Pattern: EFFET contains `'NON_CONFORME'` but no `->set('non_conformity_motif',`
 
 Finding: `🟡 MISSING-MOTIF — branche NON_CONFORME sans non_conformity_motif → webapp affiche motif vide`
 
+If `--fix`: call `chorus_non_conformity_motif_add(sandbox, agent, rule_id, motif)` with a
+placeholder motif derived from the rule's `# OBJECTIF` comment (first meaningful line) or the
+`RULE` name slug. Header `X-Chorus-Client: eca-skill-chorus-audit-rules`. Fallback: `eca__edit_file`
+on `rules/<agent>/<rule>.yml` if the MCP service is unavailable.
+Print: `[audit-rules] ✅ FIXED 3.6 — non_conformity_motif ajouté → <file_path>`
+
 ### 3.7 — `_rule_trace` absent from EFFET — 🟡 MINOR
 
 ```
@@ -355,6 +361,13 @@ Pattern: EFFET does not contain 'push @$trace,' or '_rule_trace'
 ```
 
 Finding: `🟡 MISSING-RULE-TRACE — pas de _rule_trace → rapport sans traçabilité article corpus`
+
+If `--fix`: call `chorus_rule_trace_add(sandbox, agent, rule_id, value)` where `value` is
+the rule's short ID (e.g. `"R07"` or `"R07-largeur-passage"`). Header
+`X-Chorus-Client: eca-skill-chorus-audit-rules`. Fallback: `eca__edit_file` on the YAML file if
+the MCP service is unavailable (add `  $f->set('_rule_trace', '<rule_id>');` before the closing
+`}` of the EFFET block).
+Print: `[audit-rules] ✅ FIXED 3.7 — _rule_trace ajouté → <file_path>`
 
 ### 3.8 — `fmatch(value =>)` — unsupported parameter — 🟠 SIGNIFICANT
 

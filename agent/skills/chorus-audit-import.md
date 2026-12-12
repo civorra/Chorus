@@ -405,8 +405,19 @@ Field source (from Phase 3 classification table):
 nothing to report) — an all-zero `_audit` block is what makes the webapp show
 "✅ Audité · aucun gap actionnable" instead of nothing at all.
 
-Write the updated JSON back to `<project.json>` (overwrite — only the `_audit`
-block changes in a report-only run; all `elements` stay untouched).
+Write the `_audit` block into `<project.json>` using **MCP-first** (ENG-102):
+
+```
+chorus_audit_block_write(sandbox, entity, project_slug, audit_block)
+  # Header: X-Chorus-Client: eca-skill-chorus-audit-import
+  # atomic — write is POSIX-atomic (tmp → fsync → rename), no partial-write risk
+  # Fallback: eca__edit_file on <project.json> if MCP unavailable
+```
+
+Where `entity` is the workspace subdirectory name (e.g. `KERNEACH`) and `project_slug`
+is the numeric/slug portion of the filename (e.g. `1793620928162`).
+The tool resolves `workspace/<entity>/project-import-<slug>.json` automatically.
+Only the `_audit` key changes — all `elements` stay untouched.
 Print: `[audit] _audit metadata written → <project.json>`
 
 

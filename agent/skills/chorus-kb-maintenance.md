@@ -282,9 +282,33 @@ changes anything externally observable (it generally doesn't for P1/P6 — pure
 syntax; P10/P11 don't change semantics either) — but still regenerate
 `agent/.kb-hash` since YAML file content changed (see `chorus-check.md § Phase 0`).
 
+**MCP write (ENG-102) — P7 / P12 findings when operator explicitly requests fix:**
+
+> P7 (`_rule_trace` absent) and P12 (`non_conformity_motif` absent) are marked ⚠️
+> (domain-specific text required) but can be injected atomically via MCP when the
+> operator provides the value interactively or when a default can be safely derived.
+
+For `_rule_trace` gaps (P7 / Phase 5.4):
+```
+chorus_rule_trace_add(sandbox, agent, rule_id, value)
+  # Header: X-Chorus-Client: eca-skill-chorus-kb-maintenance
+  # Fallback: eca__edit_file on rules/<agent>/<rule>.yml if MCP unavailable
+```
+
+For `non_conformity_motif` gaps (P12):
+```
+chorus_non_conformity_motif_add(sandbox, agent, rule_id, motif)
+  # Header: X-Chorus-Client: eca-skill-chorus-kb-maintenance
+  # Fallback: eca__edit_file on rules/<agent>/<rule>.yml if MCP unavailable
+```
+
+Both tools are idempotent (`skipped_reason: already_present` if the field already exists).
+Only call them from an explicit `--patch` invocation — never proactively during a report-only run.
+
 Print a per-file fix log:
 ```
 [kb-maintenance] PATCHED rules/<slug>/<rule_id>.yml — P1 (wrapped EXCEPTION in do{})
+[kb-maintenance] PATCHED rules/<slug>/<rule_id>.yml — P7 _rule_trace ajouté (MCP)
 [kb-maintenance] agent/.kb-hash regenerated
 ```
 

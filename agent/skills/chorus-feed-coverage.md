@@ -310,7 +310,34 @@ command to confirm all lines are now conformant before proceeding.
 ## Convergence check (stability point)
 
 After writing/updating `README.org` and displaying the report/delta summary to the
-user, determine whether a **KB stability point** has been reached and fill in the
+user, call **`chorus_readme_counters_update`** to stamp the compact counter lines
+(ENG-102 — MCP-first, replaces manual eca__write_file on individual lines):
+
+```
+chorus_readme_counters_update(
+  sandbox      = <sandbox-name>,
+  deferred_c   = <Deferred-C count from classification above>,
+  deferred_s   = <Deferred-S count>,
+  coverage_pct = <estimated coverage %>,
+  passe_n      = <current pass number>,
+  sp_status    = "SP1 ATTEINT" | "SP2 ATTEINT" | "Non atteint"   # (optional)
+)
+# Header: X-Chorus-Client: eca-skill-chorus-feed
+# Fallback: eca__edit_file targeting the # Deferred-C / # Deferred-S /
+#           # Coverage estimée / # Passe N SP lines if MCP unavailable
+```
+
+After the MCP call, emit the Emacs revert-buffer (pré-approuvé) so that any open
+buffer sees the updated counters immediately:
+```bash
+emacsclient --eval '(with-current-buffer (find-file-noselect "<SANDBOX>/README.org") (revert-buffer t t))'
+```
+
+> `chorus_readme_counters_update` only patches lines matching the `# <Counter> :` regex —
+> it never rewrites the full Coverage org-table block. If the README does not contain
+> those lines (older sandbox format), the tool returns `counters_updated: 0` without error.
+
+Then determine whether a **KB stability point** has been reached and fill in the
 `** Next step` block accordingly.
 
 ```
