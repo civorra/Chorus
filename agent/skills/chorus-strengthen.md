@@ -115,6 +115,15 @@ At the start of each subsequent phase, call `eca__task(op="start", ids=[<id>])` 
 
 ## Phase 0 — Sandbox inventory
 
+**Coverage state (WEB-039 — optionnel, non-bloquant) :**
+```
+# X-Chorus-Client: eca-skill-chorus-strengthen
+cov = chorus_coverage_report(sandbox)
+# cov.deferred_c · cov.deferred_s · cov.coverage_pct · cov.sp1
+# → inclure dans l'en-tête du gap report (Phase 4) : "KB : <pct>% · Deferred-S=<n>"
+# Fallback si NOT_FOUND : continuer sans ces stats
+```
+
 Read the directory tree $SANDBOX/ (max_depth=3) to confirm:
 
 - `$SANDBOX/run.pl` — infrastructure present
@@ -139,7 +148,16 @@ If no `project-*.json` → stop:
 
 ### 1.1 — Check for a cached result (fast path)
 
-Before running anything, probe for a cached result file:
+**MCP-first (WEB-039) :**
+```
+# X-Chorus-Client: eca-skill-chorus-strengthen
+run = chorus_run_report(sandbox)
+# run.kb_hash · run.proj_hash → utiliser pour la comparaison de cache ci-dessous
+# run.files[] · run.overall_discordances → données structurées si cache valide
+# Si run.error=NOT_FOUND → go to 1.2 directement
+```
+
+Fallback / validation de cache (toujours nécessaire pour la comparaison de hash) :
 
 ```bash
 cat $SANDBOX/.last-check-results.json   # absent → go to 1.2
