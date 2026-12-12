@@ -151,13 +151,22 @@ Print: `[kb-maintenance] ENGINE_DELTA: <N> engine conventions postdating KB crea
 its FIND/CONDITION/EXCEPTION/ACTION still matches what the corresponding `.org`
 Rule Catalog entry describes.
 
-### 2.1 List touched rule files
+### 2.1 List touched rule files (WEB-039 — MCP-first)
 
-```bash
-git -C $SANDBOX log --since="$SINCE_DATE" --name-only --format='%h %aI' -- \
-  'rules/*/R*.yml' | awk 'NF'
 ```
-Build **TOUCHED_RULES**: `{file, slug, rule_id, first_commit_in_window, last_commit}`.
+# X-Chorus-Client: eca-skill-chorus-kb-maintenance
+diff = chorus_kb_diff(sandbox, since_sha=SINCE_SHA)
+# diff.changed_yml[] → liste des .yml touchés depuis SINCE_SHA
+# diff.changed_org[] → liste des .org touchés (bonus)
+# diff.commit_count  → nb de commits dans la fenêtre
+# Fallback si is_git_sandbox=false ou erreur :
+#   git -C $SANDBOX log --since="$SINCE_DATE" --name-only --format='%h %aI' -- 'rules/*/R*.yml' | awk 'NF'
+```
+
+> `SINCE_SHA` = premier commit de la fenêtre, dérivé en Phase 0.2.
+> Si `--since HEAD~N` est passé : `git -C $SANDBOX log --format=%H HEAD~N..HEAD | tail -1`.
+
+Build **TOUCHED_RULES** depuis `diff.changed_yml` : `{file, slug, rule_id}`.
 `slug` = parent directory name under `rules/`; `rule_id` = filename without
 extension (e.g. `R04-foo-bar`).
 
