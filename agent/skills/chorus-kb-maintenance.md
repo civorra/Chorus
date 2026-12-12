@@ -56,9 +56,14 @@ agent_slugs = registry.agents          # list of <slug> strings
 
 `chorus_slot_registry` retourne aussi `type_elements` et `slots_by_agent` —
 conserver ces données pour Phase 4 (compteurs).
-Lire `$SANDBOX/agent/chorus/index.org` via `eca__read_file` **uniquement** pour :
-- le namespace / pipeline order (données narratives non exposées par MCP)
-- le fallback complet si MCP est indisponible
+Pour namespace / pipeline order — MCP-first (WEB-039) :
+```
+# X-Chorus-Client: eca-skill-chorus-kb-maintenance
+idx = chorus_sandbox_index(sandbox)
+# idx.namespaces[]     → Perl namespace(s)
+# idx.pipeline_order[] → [{pos, slug}]
+# Fallback si NOT_FOUND/erreur → eca__read_file($SANDBOX/agent/chorus/index.org)
+```
 
 Verify sandbox is a git repo:
 ```bash
@@ -160,11 +165,15 @@ extension (e.g. `R04-foo-bar`).
 
 For each entry in TOUCHED_RULES:
 
-**1. YAML side** — lire le fichier courant :
+**1. YAML side** — MCP-first (WEB-039) puis fallback :
 ```
-eca__read_file(rules/<slug>/<rule_id>.yml)
+# X-Chorus-Client: eca-skill-chorus-kb-maintenance
+rule = chorus_rule_content(sandbox, agent=slug, rule_id=rule_id)
+# rule.blocks{} → RULE/FIND/CONDITION/ACTION/EFFET pré-parsés
+# rule.content_raw → texte brut si blocks insuffisants
+# Fallback si NOT_FOUND → eca__read_file(rules/<slug>/<rule_id>.yml)
+```
 → RULE, FIND, EXCEPTION, CONDITION, ACTION/EFFET, output slots écrits
-```
 
 **2. KB side — MCP d'abord, eca__read_file pour la prose (phase mixte) :**
 

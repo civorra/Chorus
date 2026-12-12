@@ -413,11 +413,26 @@ Use this inventory to:
   `$SANDBOX/workspace/<C>/thesaurus.org` (WEB-027 layout, highest priority)
   **or** `$SANDBOX/agent/thesaurus/<C>.org` (legacy pre-WEB-027, backward-compat)
   (see "Thesaurus storage layout" for detection and automatic migration)
+  → Si thésaurus WEB-027 détecté, charger les compteurs (WEB-039 — non-bloquant) :
+  ```
+  # X-Chorus-Client: eca-skill-chorus-import-project
+  stats = chorus_thesaurus_stats(sandbox, entity=<C>)
+  # stats.confirmed_total · stats.pending_count · stats.out_of_scope_count
+  # → afficher : "Thésaurus actuel : <n> confirmés · <m> en attente"
+  # Fallback si NOT_FOUND : continuer sans ces stats
+  ```
 - Detect any existing `import-report-*.org` files (for 1.3 — secondary memory)
 
-### 1.1 Pipeline Index
+### 1.1 Pipeline Index (WEB-039 — MCP-first)
 
-Read `$SANDBOX/agent/chorus/index.org`:
+```
+# X-Chorus-Client: eca-skill-chorus-import-project
+idx = chorus_sandbox_index(sandbox)
+# idx.agents[] · idx.namespaces[] · idx.pipeline_order[]
+# Fallback si NOT_FOUND → eca__read_file($SANDBOX/agent/chorus/index.org)
+```
+
+Extraire (MCP ou index.org en fallback) :
 - Namespace + agent list (slug, pos)
 - Global slot dictionary (if present in the index)
 
