@@ -1,8 +1,5 @@
 # Instructions — Chorus Engine
 
-> This file is read automatically at the start of any working session on this repository.
-> It defines conventions, skill triggers, and contribution rules.
-
 ## Paths (relative to the repository root)
 
 | Alias | Path |
@@ -14,62 +11,13 @@
 | `$SANDBOXES` | `./sandboxes/` — user sandbox working area (not committed) |
 | `$WORKSPACE` | `workspace` (default) — per-sandbox reports output folder name, resolved as `$SANDBOX/$WORKSPACE/reports/` (not committed) |
 
-> **Override:** if `$SANDBOXES` is redefined in a parent `AGENTS.md`,
-> that definition takes precedence over this default. All skills use `$SANDBOXES` as the
-> canonical sandbox root — never hardcode a parent directory path in a skill.
+> **`$SANDBOXES` override:** si redéfini dans un `AGENTS.md` parent, cette définition prime. Ne jamais hardcoder un chemin parent dans un skill.
 
-> **`$WORKSPACE` convention:** every report produced by `chorus-check`
-> (`explain-*.md`, `synthese-*.md`), `chorus-import-project`
-> (`import-report-*.org`, `align-review-*.org`, `import-batch-*.org`) and
-> `chorus-audit-import` (`audit-import-*.md`) is written
-> to `$SANDBOX/$WORKSPACE/reports/`, created automatically if absent. This keeps
-> human-facing deliverables (reports) separate from the operational KB/YAML
-> artefacts under `$SANDBOX/agent/`. Working files that are internal pipeline memory
-> (`thesaurus.org` / `thesaurus/*.org`) stay in `$SANDBOX/agent/`.
-> `.import-inventory-*.org` and `.import-alignment-*.org` follow the **`$WORKFILES_DIR`
-> rule** (ENG-062): `$SANDBOX/agent/` for Scope=global, `$SANDBOX/workspace/<client>/`
-> for Scope=`<client>` (keeping `agent/` free of project-scoped data).
-> `project-import-*.json` is the
-> one exception: it stays in `$SANDBOX/agent/` only for Scope=global imports — for a
-> `$WORKSPACE/<client>/`-scoped import it is written to that same `<client>/` folder
-> instead (see `chorus-import-project.md § "Output JSON location"`), so that a
-> client's produced project JSON lives alongside its `sources/` and `reports/` rather
-> than in a shared, unscoped location.
+> **`$WORKSPACE` layout:** rapports (`explain-*`, `synthese-*`, `import-report-*`, `audit-import-*`) → `$SANDBOX/$WORKSPACE/reports/`. Fichiers de travail (`thesaurus.org`, `.import-inventory-*`, `.import-alignment-*`) → `$SANDBOX/agent/` (Scope=global) ou `$SANDBOX/workspace/<client>/` (Scope=`<client>`, ENG-062). `project-import-*.json` → `$SANDBOX/agent/` pour Scope=global, `<client>/` pour Scope=`<client>`.
 
-> **`$WORKSPACE/<client>/` convention (multi-client / multi-project sandboxes):**
-> on a sandbox shared across several clients or project contexts (single engine,
-> single KB — see `chorus-feed.md § Strict sandbox isolation` for why this differs
-> from a per-client sandbox), sources and reports MAY be organised per client under:
-> ```
-> $SANDBOX/$WORKSPACE/<client>/sources/    ← engineer-deposited import sources
-> $SANDBOX/$WORKSPACE/<client>/reports/    ← reports for imports run on that client
-> ```
-> `<client>` is a free-form label (client name, project family, business domain —
-> whatever `chorus-import-project`'s `--context` mechanism is scoping against).
-> This is **strictly opt-in**: a sandbox that never creates `<client>/sources/`
-> subfolders keeps the flat `$SANDBOX/$WORKSPACE/reports/` layout exactly as today —
-> no migration required, no behaviour change for single-project sandboxes.
-> Only `chorus-import-project.md` currently derives behaviour (thesaurus `Scope`)
-> from this structure — see that skill's "Thesaurus scoping by context" section for
-> the exact detection rule. No other skill infers anything from `<client>/` presence.
->
-> **Conformance rule — `sources/` and `reports/` are the only requirement:** a
-> `$WORKSPACE/<client>/` folder is considered conformant to this convention **as soon
-> as it contains both a `sources/` and a `reports/` subfolder** — regardless of
-> whatever else it also contains. Any additional file or subfolder placed directly
-> under `<client>/` (produced project JSON, reference fixtures, working notes, ad hoc
-> scratch data, anything not fitting neatly into `sources/` or `reports/`) is
-> **accepted and out of scope for this convention** — it is neither a violation nor
-> something any skill needs to categorise, move, or reason about. Do not propose
-> reorganising such extra content unless the engineer explicitly asks for it.
+> **`$WORKSPACE/<client>/` (multi-client, opt-in):** `$SANDBOX/$WORKSPACE/<client>/sources/` + `.../reports/` — créé seulement si l'ingénieur crée `<client>/sources/`. Conformant dès que `sources/` + `reports/` présents (tout autre contenu accepté sans contrainte). Seule `chorus-import-project` dérive un comportement (thesaurus `Scope`) de cette structure — aucun autre skill n'en infère quoi que ce soit.
 
-> **Two distinct KB locations:**
-> `./agent/org/` (this repo) contains versioned KB **templates** and the pipeline index —
-> used by skills at generation time.
-> `./agent/kb/` (this repo) contains the **ECA knowledge base** on `Chorus::*` internals
-> (pitfalls, architecture decisions, component docs) — versioned in git, excluded from CPAN
-> via `MANIFEST.SKIP`. **Not optional:** read before any work on `lib/Chorus/*.pm`,
-> updated in the same commit as any significant change to Perl source files.
+> **KB locations:** `./agent/org/` = templates KB versionnés (utilisés par les skills). `./agent/kb/` = ECA KB sur `Chorus::*` internals (non CPAN, `MANIFEST.SKIP`) — **lire avant tout travail sur `lib/Chorus/*.pm`**, mettre à jour dans le même commit.
 
 ## Project
 
@@ -80,43 +28,19 @@
 
 ## Convention `claude-python`
 
-> Applies to all projects using Python scripts that call the Anthropic API directly
-> (vision, etc.), in particular Chorus scripts.
+Scripts Python appelant l'API Anthropic directement → utiliser `claude-python` (jamais `python3`). Le wrapper lit `~/.config/anthropic/api_key` et injecte `ANTHROPIC_API_KEY` uniquement dans le subprocess — `ANTHROPIC_API_KEY` n'est pas défini globalement (OAuth Pro). Fallback text mode automatique si le fichier clé est absent.
 
-ECA authenticates via **Pro subscription (OAuth)** — the `ANTHROPIC_API_KEY` environment
-variable is **not** set globally to prevent accidental switching to pay-per-token API mode.
-
-For Python scripts that require `ANTHROPIC_API_KEY` (hybrid vision mode),
-use the **`claude-python`** wrapper instead of `python3`:
-
-```bash
-claude-python /path/to/script.py [arguments...]
-```
-
-This wrapper:
-- Reads the key from `~/.config/anthropic/api_key` (secure file, mode 600)
-- Injects `ANTHROPIC_API_KEY` only for the Python subprocess
-- Does **not** affect ECA authentication
-- Automatically falls back to text mode if the key file is absent
-
-Chorus scripts concerned: `chorus-pdf`, `chorus-word`, `chorus-excel`, `chorus-xml`,
-`chorus-import-project` (auto-detection of hybrid mode via `probe_claude()`).
+Scripts concernés : `chorus-pdf`, `chorus-word`, `chorus-excel`, `chorus-xml`, `chorus-import-project`.
 
 ## Incremental generation — multi-artefact operations
 
-When generating multiple artefacts for a sandbox (KB org files, YAML rules,
-Helpers.pm, README updates), **write them incrementally** rather than all at once.
+Générer les artefacts sandbox **incrémentalement** (jamais tout en une seule opération) :
 
 | Artefact type | Max per operation |
 |---|---|
-| `<slug>.org` (KB agent) / `Helpers.pm` | **1 file** — these require dense reasoning |
-| YAML rules (`rules/<slug>/R<NN>-*.yml`) | **3 files** if ≤ 80 lines each · **2** if ≤ 120 lines · **1** if > 120 lines |
+| `<slug>.org` (KB agent) / `Helpers.pm` | **1 file** |
+| YAML rules (`rules/<slug>/R<NN>-*.yml`) | **3** si ≤ 80 lignes · **2** si ≤ 120 · **1** si > 120 |
 | `README.org` / `index.org` | bundleable with 1 lightweight artefact if ≤ 50 lines |
-
-**Rationale:** generating many artefacts in a single operation risks context truncation
-and leaves the sandbox in a partially consistent state if the operation is interrupted
-mid-way (KB org missing while YAMLs already exist, README not updated, etc.).
-Incremental writes make each step independently verifiable and recoverable.
 
 ## `.chorus-wip.md` — in-progress marker convention
 
@@ -130,10 +54,8 @@ created in the sandbox root at the very start and deleted only on full completio
 | All artefacts written + README updated | **Delete** `$SANDBOX/.chorus-wip.md` |
 | File still present at next invocation | Previous operation incomplete — **stop and warn** |
 
-**`.chorus-wip.md` is never committed** (it is a transient signal, like a lock file).
-Add it to `.gitignore` if not already excluded by the `sandboxes/` ignore rule.
+**`.chorus-wip.md` is never committed.** Add to `.gitignore` if not already excluded.
 
-The file content should identify the interrupted operation:
 ```markdown
 # chorus-feed WIP checkpoint
 sandbox: <name>
@@ -142,10 +64,7 @@ started: <YYYY-MM-DD>
 status: IN_PROGRESS
 ```
 
-> Presence = incomplete. Absence = clean state.
-> A coding agent encountering this file must not delete it silently —
-> it must surface the interruption and let the user decide how to recover.
-> Full protocol: `chorus-feed.md § WIP checkpoint check`.
+Présent = opération incomplète — ne pas supprimer silencieusement, reporter à l'utilisateur. Full protocol: `chorus-feed.md § WIP checkpoint check`.
 
 ## ⛔ `agent/` — commit rules
 
@@ -174,48 +93,16 @@ Each `agent/kb/` file has specific update triggers. The rule: **same session as 
 | New ADR accepted | `decisions/ADR-NNN.org` · `decisions/ADR-index.org` |
 | `chorus-check` Phase 1.5 slot derivation logic changed | `templates.org` (§ T1 SLOTS_REQUIS) |
 
-> **Scope:** `agent/kb/` is excluded from CPAN (`MANIFEST.SKIP`). These files are for
-> ECA development sessions only — **never** load them from within a Chorus skill.
-> Skills are operationally self-contained; the KB accelerates development work on skills
-> and engine internals in Emacs-ECA sessions.
+> `agent/kb/` exclu du CPAN (`MANIFEST.SKIP`) — uniquement pour les sessions ECA, jamais chargé depuis un skill.
 
 ## KB org ↔ YAML sync
 
-> **Context (ENG-041):** the `.org` agent files under `$SANDBOX/agent/chorus/` are the
-> canonical source of truth for every rule. Four modification vectors can silently
-> desynchronise the YAML rules from their `.org` definition:
->
-> | Vector | Triggered by | Updates `.org`? |
-> |---|---|---|
-> | V1 — `chorus-feed` Mode A/B | corpus ingestion / `--enrich` | ✅ yes — only skill that keeps sync by design |
-> | V2 — `chorus-check` Phase 1.5 | `chorus-check` (Steps 5b–5i) | ❌ no |
-> | V3 — `chorus-fix` Bucket B | `chorus-fix` | ❌ no (single-responsibility by design) |
-> | V4 — Direct edit | any manual or ECA edit of a `.yml` | ❌ no |
+Les `.org` sous `$SANDBOX/agent/chorus/` sont la source de vérité. Quatre vecteurs peuvent désynchroniser YAML ↔ `.org` : V1 `chorus-feed` (✅ sync auto) · V2 `chorus-check` Phase 1.5 (❌) · V3 `chorus-fix` Bucket B (❌) · V4 édition directe (❌).
 
-**Rule — mandatory for V4 (direct YAML edits):**
+**Règle obligatoire V4 (édition directe de `.yml`) :** toute écriture/modification d'un `rules/<slug>/*.yml` hors `chorus-feed`/`chorus-fix` → mettre à jour le Rule Catalog dans `agent/chorus/<slug>.org` dans le même tour de conversation. L'update doit couvrir : CONDITION/EXCEPTION, nouveaux slots ACTION, comportements edge-case, nouvelles lignes Rule Catalog.
+⛔ Ne jamais commiter un `.yml` sans `.org` mis à jour dans le même commit.
 
-Whenever ECA directly writes or modifies a file matching `rules/<slug>/*.yml` in a
-sandbox — outside of a `chorus-feed` or `chorus-fix` invocation — it **must** update
-the corresponding Rule Catalog entry in `agent/chorus/<slug>.org` in the same
-conversation turn, before ending the response.
-
-The update must reflect:
-- **CONDITION / EXCEPTION** changes (new guard, threshold adjustment, alias added)
-- **New output slots** written by the rule's ACTION (add to Outgoing table + Slot dictionary)
-- **Behavioural changes** on edge/error cases (update Constraints & Pitfalls if affected)
-- **New rule files** added to `rules/<slug>/` (add row to Rule Catalog table)
-
-> ⛔ **Never** commit a `.yml` change without a matching `.org` update in the same
-> commit (or the immediately preceding one in the same session).
-> Detection: `agent/.kb-hash` will be extended (ENG-041) to track YAML hashes
-> alongside `.org` hashes — a mismatch will produce a warning in `chorus-check` Phase 0.
-
-**Rule — advisory for V2/V3 (`chorus-check` Phase 1.5 / `chorus-fix`):**
-
-When running `chorus-check` or `chorus-fix` and observing that YAML files were
-patched (Steps 5b–5i fixups, or Bucket B patches), surface a summary of which
-rules were modified and prompt the operator to review the corresponding `.org`
-entries — these skills do not update `.org` automatically.
+**Advisory V2/V3 :** après `chorus-check` Phase 1.5 ou `chorus-fix` Bucket B, signaler les YAML patchés et inviter l'opérateur à réviser les `.org` correspondants.
 
 ## Markdown → PDF conversion
 
@@ -234,73 +121,29 @@ entries — these skills do not update `.org` automatically.
 
 ## Skill execution protocol (ENG-058)
 
-> **Applies to any skill trigger received in a session.**
+**R1 — Lecture complète avant toute action :** `eca__read_file` tronque à 2000 lignes. ⛔ Si `[CONTENT TRUNCATED]` → relire avec `line_offset` jusqu'à la fin. Aucune action avant lecture intégrale.
 
-### Règle 1 — Lecture complète avant toute action
-
-`eca__read_file` tronque à **2000 lignes** par défaut. Tout skill > 2000 lignes
-sera tronqué au premier appel.
-
-**⛔ Si la réponse contient `[CONTENT TRUNCATED]` → continuer la lecture avec
-`line_offset` jusqu'à atteindre la fin du fichier (réponse sans truncation).**
-Aucune action (génération de script, écriture de fichier, lancement de commande)
-n'est autorisée tant que le skill n'est pas intégralement lu.
-
-### Règle 2 — Plan `eca__task` obligatoire pour tout skill > 1500 lignes
-
-Dès qu'un skill > 1500 lignes est chargé, **créer un plan `eca__task` listant
-toutes ses phases numérotées avant de commencer la Phase 0.** Le plan doit être
-dérivé de la lecture complète du skill (Règle 1 en prérequis).
-
-**Seuil :** skills dépassant 1500 lignes — vérifier via `wc -l agent/skills/<name>.md` (les tailles évoluent au fil des refactorisations) :
+**R2 — Plan `eca__task` obligatoire pour tout skill > 1500 lignes** (vérifier via `wc -l`). Skills concernés :
 
 | Skill | Phases post-exécution critiques |
 |---|---|
 | `chorus-feed.md` | Phase 6.5 coverage · SP check |
-| `chorus-import-project.md` | Thésaurus → `chorus-import-thesaurus.md` · audit-import NON OPTIONAL |
-| `chorus-engine-yaml.md` | Checklist → `chorus-engine-yaml-pitfalls.md` · référence |
+| `chorus-import-project.md` | Thésaurus · audit-import NON OPTIONAL |
+| `chorus-engine-yaml.md` | Checklist · `chorus-engine-yaml-pitfalls.md` |
 | `chorus-excel.md` | Phase 3.5 `chorus-markdown` ⛔ · Phase 4 README |
 | `chorus-word.md` | Phase 3.5 `chorus-markdown` ⛔ · Phase 4 README |
 
-> **Pourquoi :** les phases finales (validation, README, rapport) sont invisibles
-> si le skill est lu partiellement. Leur omission invalide silencieusement la
-> chaîne qualité sans aucun signal d'erreur.
->
-> **Skills refactorisés sous le seuil (ne plus créer de plan systématique) :**
-> `chorus-pdf.md` (ENG-042 — sous-skills par mode) · `chorus-check.md` (ENG-068/069 — `chorus-check-report.md`) · `chorus-create-project.md`
+Sous le seuil (pas de plan systématique) : `chorus-pdf.md` · `chorus-check.md` · `chorus-create-project.md`
 
-### Règle 3 — Clôture de plan : vérifier les tâches OBLIGATOIRE
-
-Avant de déclarer un skill terminé, vérifier que toutes les tâches du plan
-`eca__task` sont `done`. Toute tâche portant la mention **OBLIGATOIRE** ou **⛔**
-ne peut pas rester `pending` ou être sautée.
+**R3 — Clôture :** vérifier que toutes les tâches `eca__task` sont `done`. Toute tâche **OBLIGATOIRE** / ⛔ ne peut pas rester `pending`.
 
 ## Triggers and skills
 
-> **Rule:** When a trigger is received, load the skill and execute immediately — no confirmation required.
-> ⛔ Pre-approved even in a new conversation turn: network, filesystem, side effects ≠ reason to ask for confirmation.
-> ⛔ **Never call `eca__skill(...)` for any Chorus skill** — this repo's `eca-config.json`
-> does not register Chorus skills in ECA's native skill registry (only ECA's own
-> built-in `eca-info` is registered there), so `eca__skill` always fails for every
-> Chorus skill and silently costs one wasted tool-call round-trip before falling back.
-> Load every Chorus skill directly via `eca__read_file` on its absolute path under
-> `$ENGINE/agent/skills/` — this is the only supported loading path, not a fallback.
-
-> **Convention MCP — `X-Chorus-Client` (ENG-097):**
-> Every skill that calls a MCP tool **must** include the header
-> `X-Chorus-Client: eca-skill-<trigger-name>` to enable per-skill attribution in
-> `mcp/logs/`. The `<trigger-name>` is the first word of the skill's trigger
-> (e.g. `chorus-import-project`, `chorus-audit-rules`, `chorus-stress`).
-> This is a **zero-risk observability convention** — the MCP server never branches
-> on this header; omitting it degrades only log attribution (consumer falls back to
-> `Java-http-client`), never correctness.
-
-> **Agent per trigger:** the *Agent* column indicates the ECA agent to use.
-> `code` = claude-sonnet-4-6 / `medium` — édition standard.
-> `fast` = claude-haiku-4-5 / `medium` — consultation/lecture seule.
-> `architect` = claude-sonnet-4-6 / `large` (extended thinking) — décisions architecturales.
-> ⚠️ `variant: large` active le thinking étendu → génération plus lente → risque de timeout
-> accru sur les sandboxes volumineux. Préférer `--batch-seq` + `--strategy` par session courte.
+> **Règles triggers :** charger via `eca__read_file` (jamais `eca__skill`) sur le chemin absolu `$ENGINE/agent/skills/` — pré-approuvé même dans un nouveau tour. ⛔ `eca__skill` échoue silencieusement pour tout skill Chorus.
+>
+> **MCP `X-Chorus-Client` (ENG-097) :** tout skill appelant un MCP tool → header `X-Chorus-Client: eca-skill-<trigger-name>` (observabilité `mcp/logs/`, jamais bloquant).
+>
+> **Agents :** `code` = claude-sonnet-4-6/medium · `fast` = claude-haiku-4-5/medium · `architect` = claude-sonnet-4-6/large (extended thinking, plus lent — préférer `--batch-seq` sur grands sandboxes).
 
 | Trigger / Context | Type | Skill | Agent |
 |---|---|---|---|
@@ -337,46 +180,21 @@ ne peut pas rester `pending` ou être sautée.
 | `skills [--all]` | meta | `eca__directory_tree ./agent/skills/` → name + status `✅` loaded / `○` available. Without `--all`: sub-skills are hidden (see list below). If the webapp context is active, also list `$WEBAPP/agent/skills/` in the same output. | `fast` |
 | `skills details [--all]` | meta | same + description and trigger per skill. Without `--all`: sub-skills are hidden. If the webapp context is active, also list `$WEBAPP/agent/skills/` in the same output. | `fast` |
 
-> **Sub-skills** — internal support files, no direct user trigger. Hidden from `skills` / `skills details` unless `--all` is passed:
+> **Sub-skills** — pas de trigger direct. Masqués sans `--all` :
 > `chorus-engine-infra.md` · `chorus-engine-yaml.md` · `chorus-frame-advanced.md` · `chorus-templates.md` · `chorus-xml.md` · `chorus-import-extract.md` · `chorus-feed-coverage.md` · `chorus-feed-unattended.md` · `chorus-check-report.md` · `chorus-pdf-_shared-text-hybrid.md` · `chorus-pdf-_shared-auto-images.md` · `chorus-pdf-text.md` · `chorus-pdf-hybrid.md` · `chorus-pdf-auto.md` · `chorus-pdf-images.md`
 >
-> `chorus-import-extract.md` — ENG-030: document extraction pipelines (PDF/Excel/Word) extracted from `chorus-import-project.md`
-> to keep the main skill ≤ 2000 lines for CBOM imports. Loaded via `eca__read_file` from Phase 0
-> of `chorus-import-project` **only when source is a document file** (PDF/DOCX/XLSX/CSV). Never loaded for structured
-> sources (JSON/CycloneDX/XML) — Phase -0.1 handles those directly.
+> `chorus-import-extract.md` — ENG-030: pipelines d'extraction document (PDF/Excel/Word). Chargé par `chorus-import-project` Phase 0 uniquement pour sources document (PDF/DOCX/XLSX/CSV) — pas pour JSON/CycloneDX/XML (Phase -0.1).
 >
-> `chorus-feed-coverage.md` — ENG-031: coverage classification protocol (too-ambiguous
-> retry), `README.org § Coverage` grammar/template, and stability-point convergence
-> check factored out of `chorus-feed.md` — logic identical between Mode A (Phase 6.5,
-> first full scan) and Mode B (Phase B4.5, `--enrich` delta). Loaded via
-> `eca__read_file` from both phases; each mode retains its own
-> mode-specific steps (Mode A: mechanical inventory audit, `_rule_trace` audit; Mode B:
-> delta-against-existing-report logic, WIP checkpoint cleanup).
+> `chorus-feed-coverage.md` — ENG-031: protocole coverage (too-ambiguous retry), template `README.org § Coverage`, stability-point check. Chargé par `chorus-feed` Phases 6.5 (Mode A) et B4.5 (Mode B).
 >
-> `chorus-feed-unattended.md` — ENG-031: Mode D (`--unattended` orchestration —
-> checkpoint lifecycle, pre-split/single-corpus detection, `coverage_pct`
-> bookkeeping, final report) factored out of `chorus-feed.md`. Loaded via
-> `eca__read_file` when `--unattended` is present; delegates
-> back into `chorus-feed.md § Mode A`/`§ Mode B` for the actual per-file corpus
-> analysis/enrichment, and transitively into `chorus-feed-coverage.md` via those
-> modes' own coverage phases — not a 4th independent mode, purely an orchestrator.
+> `chorus-feed-unattended.md` — ENG-031: orchestrateur Mode D (`--unattended`). Chargé quand `--unattended` présent. Délègue à Mode A/B pour l'analyse corpus — pas un 4ème mode indépendant.
 >
-> `chorus-pdf-_shared-text-hybrid.md` — ENG-042: shared utilities for text & hybrid modes
-> (`detect_table_columns`, `extract_tables_from_page`, `analyse_pages` with borderless
-> detection per ENG-059). Loaded by `chorus-pdf.md` for text and `--hybrid` modes.
+> `chorus-pdf-_shared-text-hybrid.md` — ENG-042: utilitaires partagés text+hybrid (`detect_table_columns`, `extract_tables_from_page`, `analyse_pages`, borderless ENG-059).
+> `chorus-pdf-_shared-auto-images.md` — ENG-042: vision prompt + `image_to_b64` (modes `--auto` et `--images`).
+> `chorus-pdf-text.md` — ENG-042: script text mode + `detect_and_tag_formulas`.
+> `chorus-pdf-hybrid.md` — ENG-042: Phase 1.5 nohup gate + script hybrid + Phase 2.5.
+> `chorus-pdf-auto.md` — ENG-042: script auto mode.
+> `chorus-pdf-images.md` — ENG-042: script images mode.
 >
-> `chorus-pdf-_shared-auto-images.md` — ENG-042: vision extraction prompt + `image_to_b64`.
-> Loaded by `chorus-pdf.md` for `--auto` and `--images` modes.
->
-> `chorus-pdf-text.md` — ENG-042: Text mode script template + `detect_and_tag_formulas`.
-> `chorus-pdf-hybrid.md` — ENG-042: Phase 1.5 nohup gate + Hybrid script template + Phase 2.5.
-> `chorus-pdf-auto.md` — ENG-042: Auto mode script template.
-> `chorus-pdf-images.md` — ENG-042: Images mode script template.
->
-> `chorus-check-report.md` — ENG-068/ENG-069: Phase L0 (language resolution),
-> `--explain` (Phases E0–E4), `--summary` (Phases S1–S2), and `--from-report`
-> (Phases FR0–FR1). **Direct trigger:**
-> `chorus-check-report <sandbox> <run-report.json> [--explain] [--summary]` — produces
-> explain/synthese reports from an existing run-report JSON without re-running the
-> pipeline. Also loaded as a sub-skill by `chorus-check` when a report flag is present.
-> Reduces `chorus-check.md` from 2927 to ~1477 lines (below 1500-line threshold).
+> `chorus-check-report.md` — ENG-068/069: `--explain` (E0–E4), `--summary` (S1–S2), `--from-report` (FR0–FR1). **Trigger direct :** `chorus-check-report <sandbox> <run-report.json> [--explain] [--summary]`. Chargé aussi comme sous-skill par `chorus-check` quand un flag rapport est présent.
+ présent.
