@@ -109,6 +109,15 @@ If KB or corpus absent → stop with explicit message:
    If the corpus source was extracted to a different location, pass it explicitly.
 ```
 
+**Pré-chargement coverage (WEB-039 — MCP-first) :**
+```
+# X-Chorus-Client: eca-skill-chorus-review-kb
+cov = chorus_coverage_report(sandbox)
+# cov.deferred_c · cov.deferred_s · cov.coverage_pct · cov.sp1 · cov.sp2
+# → afficher en contexte : "KB actuel : <pct>% · Deferred-S=<n> · <SP1|non-stable>"
+# Fallback si NOT_FOUND : continuer sans ces stats (non bloquant)
+```
+
 > **`--decisions` fast path:** if `--decisions <file>` is present → skip Phases 1–5 entirely.
 > Go directly to **Phase 4b**.
 

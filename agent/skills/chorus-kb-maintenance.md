@@ -56,9 +56,14 @@ agent_slugs = registry.agents          # list of <slug> strings
 
 `chorus_slot_registry` retourne aussi `type_elements` et `slots_by_agent` —
 conserver ces données pour Phase 4 (compteurs).
-Lire `$SANDBOX/agent/chorus/index.org` via `eca__read_file` **uniquement** pour :
-- le namespace / pipeline order (données narratives non exposées par MCP)
-- le fallback complet si MCP est indisponible
+Pour namespace / pipeline order — MCP-first (WEB-039) :
+```
+# X-Chorus-Client: eca-skill-chorus-kb-maintenance
+idx = chorus_sandbox_index(sandbox)
+# idx.namespaces[]     → Perl namespace(s)
+# idx.pipeline_order[] → [{pos, slug}]
+# Fallback si NOT_FOUND/erreur → eca__read_file($SANDBOX/agent/chorus/index.org)
+```
 
 Verify sandbox is a git repo:
 ```bash
@@ -146,13 +151,22 @@ Print: `[kb-maintenance] ENGINE_DELTA: <N> engine conventions postdating KB crea
 its FIND/CONDITION/EXCEPTION/ACTION still matches what the corresponding `.org`
 Rule Catalog entry describes.
 
-### 2.1 List touched rule files
+### 2.1 List touched rule files (WEB-039 — MCP-first)
 
-```bash
-git -C $SANDBOX log --since="$SINCE_DATE" --name-only --format='%h %aI' -- \
-  'rules/*/R*.yml' | awk 'NF'
 ```
-Build **TOUCHED_RULES**: `{file, slug, rule_id, first_commit_in_window, last_commit}`.
+# X-Chorus-Client: eca-skill-chorus-kb-maintenance
+diff = chorus_kb_diff(sandbox, since_sha=SINCE_SHA)
+# diff.changed_yml[] → liste des .yml touchés depuis SINCE_SHA
+# diff.changed_org[] → liste des .org touchés (bonus)
+# diff.commit_count  → nb de commits dans la fenêtre
+# Fallback si is_git_sandbox=false ou erreur :
+#   git -C $SANDBOX log --since="$SINCE_DATE" --name-only --format='%h %aI' -- 'rules/*/R*.yml' | awk 'NF'
+```
+
+> `SINCE_SHA` = premier commit de la fenêtre, dérivé en Phase 0.2.
+> Si `--since HEAD~N` est passé : `git -C $SANDBOX log --format=%H HEAD~N..HEAD | tail -1`.
+
+Build **TOUCHED_RULES** depuis `diff.changed_yml` : `{file, slug, rule_id}`.
 `slug` = parent directory name under `rules/`; `rule_id` = filename without
 extension (e.g. `R04-foo-bar`).
 
@@ -160,11 +174,15 @@ extension (e.g. `R04-foo-bar`).
 
 For each entry in TOUCHED_RULES:
 
-**1. YAML side** — lire le fichier courant :
+**1. YAML side** — MCP-first (WEB-039) puis fallback :
 ```
-eca__read_file(rules/<slug>/<rule_id>.yml)
+# X-Chorus-Client: eca-skill-chorus-kb-maintenance
+rule = chorus_rule_content(sandbox, agent=slug, rule_id=rule_id)
+# rule.blocks{} → RULE/FIND/CONDITION/ACTION/EFFET pré-parsés
+# rule.content_raw → texte brut si blocks insuffisants
+# Fallback si NOT_FOUND → eca__read_file(rules/<slug>/<rule_id>.yml)
+```
 → RULE, FIND, EXCEPTION, CONDITION, ACTION/EFFET, output slots écrits
-```
 
 **2. KB side — MCP d'abord, eca__read_file pour la prose (phase mixte) :**
 

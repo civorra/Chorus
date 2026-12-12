@@ -82,6 +82,11 @@ ad hoc in chat, with no persistent, reusable trace once the conversation ends.
 
 ### Phase E0 — KB recap and project recap (mandatory header data)
 
+> **WEB-039 — `chorus_run_report` disponible** si le sandbox dispose d'un
+> `.last-check-results.json` : `run = chorus_run_report(sandbox)` → accès
+> structuré à `run.files[]`, `run.overall_discordances` sans parse JSON manuel.
+> Non-bloquant si NOT_FOUND (le run-report est passé en argument).
+
 > Runs once, before Phase E1. Produces **one identical header block** consumed by
 > **both** `--explain` (Phase E4) and `--summary` (Phase S2) — the two options
 > must render the exact same KB/project recap tables, verbatim, so a reader
@@ -94,11 +99,19 @@ ad hoc in chat, with no persistent, reusable trace once the conversation ends.
 > "what corpus built this KB" and "what document produced this project". Anything
 > else belongs in `index.org` itself, not in a generated report header.
 
-**a) KB recap — read from `$SANDBOX/agent/chorus/index.org`:**
+**a) KB recap — MCP-first (WEB-039) then `$SANDBOX/agent/chorus/index.org`:**
 
+```
+# X-Chorus-Client: eca-skill-chorus-check-report
+idx = chorus_sandbox_index(sandbox)
+# idx.agents[]     → slug list (ordered)
+# idx.agent_count  → N
+# Fallback si NOT_FOUND/erreur → eca__read_file($SANDBOX/agent/chorus/index.org)
+```
+
+Extraire (MCP ou index.org en fallback) :
 - `#+TITLE` → pipeline name
-- `* Pipeline global` table → agent count and ordered slug list (one line, not
-  the full table: `<N> agents : <slug1> → <slug2> → …`)
+- agents list → `<N> agents : <slug1> → <slug2> → …`
 - `* Integrated corpus` table → reproduce as-is (Num / Fichier / Agents concernés),
   dropping the enrichment-pass narrative if it makes a cell unwieldy — one
   short clause per cell is enough (e.g. "operations (R06 étendu)", not the

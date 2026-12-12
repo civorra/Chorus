@@ -219,6 +219,16 @@ Fallback : `eca__read_file(<slug>.org)` § Dictionnaire des slots si MCP indispo
 > `chorus-kb-maintenance` (reproduced here for a single-command audit entry point)
 > and ENG-047 (new).
 
+**Ciblage d'une règle individuelle — MCP-first (WEB-039) :**
+```
+# X-Chorus-Client: eca-skill-chorus-audit-rules
+rule = chorus_rule_content(sandbox, agent=slug, rule_id="R01")
+# rule.content_raw   → texte YAML brut (remplace eca__read_file)
+# rule.blocks{}      → REGLE/CHERCHER/CONDITION/EFFET/PREMISSES pré-parsés
+# Fallback si NOT_FOUND → eca__read_file($SANDBOX/rules/<slug>/R<NN>-*.yml)
+```
+Pour les grep multi-règles (patterns 3.1–3.14) : continuer à utiliser les grep shell.
+
 For each rule, scan the raw YAML text:
 
 ### 3.1 — PREMISSES with Perl expressions (ENG-047) — 🔴 CRITICAL

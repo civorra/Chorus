@@ -104,12 +104,21 @@ Immediately after the sandbox inventory (0.0), before reading any `.org` file:
 
 ---
 
-### 0.1 Pipeline index
+### 0.1 Pipeline index (WEB-039 — MCP-first)
 
-Read `$SANDBOX/agent/chorus/index.org`:
+```
+# X-Chorus-Client: eca-skill-chorus-create-project
+idx = chorus_sandbox_index(sandbox)
+# idx.agents[]         → slugs ordonnés (pos 1→N)
+# idx.namespaces[]     → Perl namespaces
+# idx.pipeline_order[] → [{pos, slug}]
+# Fallback si NOT_FOUND/erreur → eca__read_file($SANDBOX/agent/chorus/index.org)
+```
+
+Extraire depuis `idx` (ou depuis `index.org` en fallback) :
 - Perl namespace of the project
 - Ordered list of agents (slug, module, pos)
-- Global slot dictionary (if present)
+- Global slot dictionary (if present in `index.org` — non exposé par MCP)
 
 ### 0.2 KB of each agent (ENG-090 — via MCP)
 
