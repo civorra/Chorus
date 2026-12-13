@@ -30,6 +30,7 @@
 | ADR-023 | Mandatory =_rule_trace= and =non_conformity_motif= in every ACTION | accepted | dsl · pipeline | haute   | ENG-037 |
 | ADR-024 | =origin= / =direction= / =evidence= classification in compare-kb   | accepted | skills        | moyenne  | —       |
 | ADR-025 | =caveat_motif=: non-blocking reservation slot on a CONFORME verdict | proposed | dsl · pipeline · skills | moyenne | ENG-071 |
+| ADR-026 | =chorus-corpus-add=: append-only, git-snapshot, Mode B relay | accepted | skills · pipeline · corpus | haute | ENG-103 |
 
 * Périmètre par ticket
 

@@ -2375,18 +2375,42 @@ overwrite the existing WIP file and proceed to Phase B0 without stopping.
 After the WIP check clears, check whether `sandboxes/<sandbox-name>/CORPUS-DIRECTIVES.md`
 exists:
 
+**Preferred path for new files on an initialised sandbox:** if `SCOPING.md` is
+`CONFIRMED` and the KB exists (at least one `chorus-feed` Mode A completed), use
+`chorus-corpus-add <sandbox> <file>` (ENG-103) instead of calling `--enrich`
+directly. `chorus-corpus-add` runs Phase B-1 internally (after Phase 5 patches),
+with git snapshot, impact report, and rollback. The plain `--enrich` path below
+remains valid for iterative enrichment of already-listed corpus files.
+
+**Metadata verification (ENG-103):** when the corpus file's declared source is
+not yet listed in `CORPUS-DIRECTIVES.md` (the "not listed" branch below), verify
+that the corpus file carries explicit version and date metadata before classifying
+it. If neither `version` nor `date` can be extracted from the file header or
+content, emit a warning:
+
+```
+⚠️  Phase B-1 — corpus file has no version or date metadata.
+    Classifying as 'same source' without pinning is unsafe.
+    Recommended: use chorus-corpus-add <sandbox> <file>
+    to classify and pin the source explicitly before enriching.
+    Continuing may produce unversioned source entries in CORPUS-DIRECTIVES.md.
+    Proceed? [Y/n]
+```
+
 - **File absent** → this sandbox was never flagged as multi-source (see Phase -1
   trigger check). If the incoming `corpus-fix.txt` still comes from the same single
   normative source as the rest of the KB, skip this phase — proceed directly to
   Phase B0. If it introduces a genuinely new, independently-versioned source, load
   `chorus-corpus-directives.md`, bootstrap the file, classify the new source, then
   proceed to Phase B0.
-- **File present** → check the corpus's declared source (header, or explicit
-  operator statement) against the `Sources` table:
+- **File present** → check the corpus's declared source (file header version/date
+  fields, or explicit operator statement — no longer "header or operator statement"
+  without verification; apply metadata check above if neither is available) against
+  the `Sources` table:
   - **Already listed** → proceed directly to Phase B0, no reload needed.
-  - **Not listed** → load `chorus-corpus-directives.md`, classify the new source
-    against its four structuring questions, update the file, then proceed to
-    Phase B0.
+  - **Not listed** → apply metadata verification above; then load
+    `chorus-corpus-directives.md`, classify the new source against its four
+    structuring questions, update the file, then proceed to Phase B0.
 
 This mirrors Phase -1's conditionality: the gate only ever loads when a
 second independently-versioned source is actually in play.

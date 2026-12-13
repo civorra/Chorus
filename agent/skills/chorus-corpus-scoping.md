@@ -130,6 +130,13 @@ a previously confirmed structure.
 | **`CONFIRMED`** | `--split` | present (all) | Force re-run Phase 2 (override idempotence check). |
 | **any** | `--rescan` | any | Force re-run Phase 1 — see `--rescan` rules below. |
 
+> **Adding a new corpus file to a `CONFIRMED` sandbox:** use `chorus-corpus-add`
+> (ENG-103) — do NOT use `--split` or `--rescan`. `chorus-corpus-add` handles
+> the `SCOPING.md` append-only patch (Phase 5), agent file updates (Phase 6),
+> and `chorus-feed --enrich` relay (Phase 7) with a mandatory git snapshot.
+> `--split` / `--rescan` are for restructuring the existing corpus layout, not
+> for incremental additions once the KB is initialised.
+
 > **Key rule:** `--split` is **never needed to trigger Phase 2** when `SCOPING.md`
 > is `CONFIRMED` and no agent files exist — Phase 2 runs automatically. `--split`
 > forces regeneration when agent files already exist.
@@ -787,6 +794,12 @@ decisions of §1.1–1.3 are made and gives them a persistent, confirmable form.
 
 ## Relationship to other skills
 
+- **`chorus-corpus-add.md`** — handles incremental addition of a new file to an
+  already-initialised sandbox (ENG-103). After the KB exists (`SCOPING.md`
+  `CONFIRMED` + at least one `chorus-feed` Mode A completed), use
+  `chorus-corpus-add` to add a file — never `--split` or `--rescan`.
+  Partial agent-file update protocol (append + provenance header) is
+  documented in `chorus-corpus-add.md § Phase 6`.
 - **`chorus-corpus-directives.md`** — orthogonal, not overlapping. Directives
   settle **inter-source** structuring (version pinning, `no_auto_rules` scope,
   thesaurus seed, cross-reference format) for corpora combining ≥2
