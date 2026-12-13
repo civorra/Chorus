@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """
-harvest-enrich-suggestions.py — Collect ENRICH-SUGGESTED markers from sandbox
-reports and emit a corpus-correctif-harvested-<NNN>.txt ready for
-  chorus-feed <sandbox> corpus-correctif-harvested-<NNN>.txt --enrich
+harvest-enrich-suggestions.py v2 — Collect ENRICH-SUGGESTED markers from sandbox
+reports and emit separate output files depending on the qualifier.
 
 RATIONALE
 ---------
@@ -10,16 +9,32 @@ When an engineer reads a chorus-complete-report or chorus-check --explain
 output, they may notice gaps that no automated skill surfaced: a normative
 rule that exists in the source corpus but was never brought into the KB.
 The ENRICH-SUGGESTED inline annotation convention lets them mark such
-observations *at the point of reading*, without breaking the review flow:
+observations *at the point of reading*, without breaking the review flow.
 
-    > 🌱 **ENRICH-SUGGESTED** — §7 EdDSA/Ed25519 : mécanisme de signature
-    > sur courbes de Montgomery non couvert par le catalogue actuel.
-    > Le corpus contient FIPS 186-5 §7 — à extraire et à enrichir.
+Two qualifiers are supported (required):
 
-This script scans all report .md files in a sandbox, collects every such
-annotation, and writes a single corpus-correctif-harvested-<NNN>.txt using
-the [Gap #N — enrichissement-manuel] header format already consumed by
-chorus-feed --enrich (no changes to chorus-feed required).
+  source:existing  — the section is in a corpus file already present in the
+                     sandbox; the script can produce a corpus-correctif-
+                     harvested-NNN.txt directly usable by chorus-feed --enrich.
+
+  source:missing   — the normative reference is NOT yet in the corpus
+                     (PDF to download, norm to acquire); the script produces
+                     a missing-sources-NNN.md acquisition checklist instead.
+
+A marker without a recognized qualifier generates a warning and is classified
+as source:unknown (appears in both output files with a ⚠️ prefix).
+
+SYNTAX (v2)
+-----------
+  source:existing:
+    > 🌱 **ENRICH-SUGGESTED** `source:existing` — corpus/019-fips186-5-dss.md §7
+    > EdDSA Ed25519/Ed448 : section présente dans le PDF source mais non extraite.
+    > <texte normatif ou paraphrase directement utilisable par chorus-feed --enrich>
+
+  source:missing:
+    > 🌱 **ENRICH-SUGGESTED** `source:missing` — NIST SP 800-186 (Curves for ECC)
+    > url: https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-186.pdf
+    > Contenu visé : courbes Edwards pour ECDH/EdDSA — acquisition requise avant enrich.
 
 SCAN SCOPE
 ----------
@@ -28,31 +43,21 @@ For a given <sandbox> directory:
   • agent/explain-*.md                 (chorus-check --explain)
   • agent/synthese-*.md                (chorus-check --summary)
 
-The marker text is collected as-is, including any following blockquote
-lines (> ...) that form part of the same suggestion, up to the first
-blank line or non-blockquote line.
-
-OUTPUT FORMAT (subset of chorus-feed --enrich input)
-------------------------------------------------------
-  ## Suggestions d'enrichissement — récoltées automatiquement
-  ## Source: <relative path to sandbox> — <ISO date>
-  ## Commandes suggérées:
-  ##   chorus-feed <sandbox-name> corpus-correctif-harvested-<NNN>.txt --enrich
-  ##
-  [Gap #1 — enrichissement-manuel]
-  Source rapport: workspace/eviden/reports/explain-foo-001.md:142
-  Fp7n... suggestion text ...
-
-  [Gap #2 — enrichissement-manuel]
-  ...
+OUTPUT
+------
+  source:existing entries  → <sandbox>/corpus-correctif-harvested-<NNN>.txt
+                              (ready for chorus-feed <sandbox> … --enrich)
+  source:missing entries   → <sandbox>/missing-sources-<NNN>.md
+                              (acquisition checklist)
+  source:unknown entries   → both files, with ⚠️ prefix
 
 USAGE
 -----
   python3 scripts/harvest-enrich-suggestions.py <sandbox-path> [--dry-run]
 
   --dry-run   Print collected entries to stdout, do not write any file.
-  --out <f>   Override output filename (default: corpus-correctif-harvested-NNN.txt
-              in the sandbox root, NNN = next available number).
+  --out <f>   Override output filename for corpus-correctif (source:existing).
+              Has no effect on missing-sources output (always auto-named).
 """
 
 import argparse
@@ -60,48 +65,46 @@ import datetime
 import os
 import re
 import sys
-from glob import glob
 from pathlib import Path
 
 MARKER = "ENRICH-SUGGESTED"
 MARKER_RE = re.compile(r"ENRICH-SUGGESTED")
 
+# Recognized qualifier values
+QUALIFIER_EXISTING = "source:existing"
+QUALIFIER_MISSING  = "source:missing"
+QUALIFIER_UNKNOWN  = "source:unknown"
 
-def find_report_files(sandbox: Path) -> list[Path]:
+QUALIFIER_RE = re.compile(r"`(source:[^`]+)`")
+
+
+def find_report_files(sandbox: Path) -> list:
     """Return all .md report files within the scan scope."""
     found = []
-    # workspace/**/reports/*.md
     for p in sandbox.glob("workspace/**/reports/*.md"):
         found.append(p)
-    # agent/explain-*.md  +  agent/synthese-*.md
     agent_dir = sandbox / "agent"
     if agent_dir.is_dir():
         for pattern in ("explain-*.md", "synthese-*.md"):
             for p in agent_dir.glob(pattern):
                 found.append(p)
-    # Deduplicate and sort deterministically
     return sorted(set(found))
 
 
-def collect_suggestion_block(lines: list[str], start: int) -> str:
+def collect_suggestion_block(lines: list, start: int) -> str:
     """
     Starting at `start` (the line containing ENRICH-SUGGESTED), collect
-    the full suggestion text:
-    - the trigger line itself (stripped of leading "> " blockquote markers)
-    - any immediately following lines that are part of the same blockquote
-      (start with ">"), up to the first blank or non-blockquote line.
-
-    Returns the collected text as a single string.
+    the full blockquote block (lines starting with ">"), up to the first
+    blank or non-blockquote line.  Returns the collected text, with
+    blockquote markers stripped.
     """
     parts = []
     for i in range(start, len(lines)):
         line = lines[i].rstrip()
-        # Strip blockquote prefix ("> " or ">")
         stripped = re.sub(r"^>\s?", "", line)
         if i == start:
             parts.append(stripped)
         else:
-            # Continue only if the line is still part of a blockquote
             if lines[i].startswith(">"):
                 parts.append(stripped)
             else:
@@ -109,10 +112,34 @@ def collect_suggestion_block(lines: list[str], start: int) -> str:
     return "\n".join(parts).strip()
 
 
-def harvest(sandbox: Path) -> list[dict]:
+def parse_qualifier(trigger_line: str) -> str:
     """
-    Scan all report files in the sandbox and return a list of entries:
-      { 'source': <relative path:line>, 'text': <suggestion text> }
+    Extract the qualifier from the ENRICH-SUGGESTED trigger line.
+    Returns one of QUALIFIER_EXISTING, QUALIFIER_MISSING, or QUALIFIER_UNKNOWN.
+    Emits a warning to stderr if no recognized qualifier is found.
+    """
+    m = QUALIFIER_RE.search(trigger_line)
+    if m:
+        raw = m.group(1).strip().lower()
+        if raw == QUALIFIER_EXISTING:
+            return QUALIFIER_EXISTING
+        if raw == QUALIFIER_MISSING:
+            return QUALIFIER_MISSING
+        print(f"[WARN] Unrecognized qualifier `{raw}` — classified as {QUALIFIER_UNKNOWN}",
+              file=sys.stderr)
+        return QUALIFIER_UNKNOWN
+    # No qualifier at all
+    print(f"[WARN] ENRICH-SUGGESTED marker has no qualifier (expected `source:existing` or "
+          f"`source:missing`) — classified as {QUALIFIER_UNKNOWN}",
+          file=sys.stderr)
+    return QUALIFIER_UNKNOWN
+
+
+def harvest(sandbox: Path) -> list:
+    """
+    Scan all report files in the sandbox.
+    Returns a list of entries:
+      { 'source': '<rel path:line>', 'qualifier': <str>, 'text': <str> }
     """
     entries = []
     report_files = find_report_files(sandbox)
@@ -126,23 +153,31 @@ def harvest(sandbox: Path) -> list[dict]:
 
         for lineno, line in enumerate(lines, start=1):
             if MARKER_RE.search(line):
+                qualifier = parse_qualifier(line)
                 text = collect_suggestion_block(lines, lineno - 1)
                 rel = report.relative_to(sandbox)
                 entries.append({
-                    "source": f"{rel}:{lineno}",
-                    "text":   text,
+                    "source":    f"{rel}:{lineno}",
+                    "qualifier": qualifier,
+                    "text":      text,
                 })
 
     return entries
 
 
-def next_nnn(sandbox: Path) -> str:
-    """Return the next available 3-digit suffix for corpus-correctif-harvested."""
-    existing = list(sandbox.glob("corpus-correctif-harvested-*.txt"))
+def next_nnn(sandbox: Path, pattern: str) -> str:
+    """
+    Return the next available 3-digit suffix for a file pattern.
+    pattern should contain a literal 'NNN' placeholder, e.g.:
+        'corpus-correctif-harvested-NNN.txt'
+    """
+    glob_pattern = pattern.replace("NNN", "*")
+    # Build a regex to extract the numeric part
+    regex_pattern = re.escape(pattern).replace("NNN", r"(\d+)")
+    rx = re.compile(regex_pattern + r"$")
     used = set()
-    pat = re.compile(r"corpus-correctif-harvested-(\d+)\.txt$")
-    for p in existing:
-        m = pat.search(p.name)
+    for p in sandbox.glob(glob_pattern):
+        m = rx.search(p.name)
         if m:
             used.add(int(m.group(1)))
     n = 1
@@ -151,33 +186,73 @@ def next_nnn(sandbox: Path) -> str:
     return f"{n:03d}"
 
 
-def render_output(sandbox_name: str, entries: list[dict], date_str: str) -> str:
-    """Format the list of entries as a corpus-correctif-harvested file."""
+def render_correctif(sandbox_name: str, entries: list, date_str: str) -> str:
+    """
+    Format source:existing (and source:unknown) entries as a
+    corpus-correctif-harvested file for chorus-feed --enrich.
+    """
+    target = [e for e in entries if e["qualifier"] in (QUALIFIER_EXISTING, QUALIFIER_UNKNOWN)]
     lines = [
-        f"## Suggestions d'enrichissement — récoltées automatiquement",
+        "## Suggestions d'enrichissement — récoltées automatiquement",
         f"## Sandbox  : {sandbox_name}",
         f"## Date     : {date_str}",
         f"## Script   : scripts/harvest-enrich-suggestions.py",
-        f"##",
-        f"## Commande suggérée :",
+        "##",
+        "## Commande suggérée :",
         f"##   chorus-feed {sandbox_name} corpus-correctif-harvested-NNN.txt --enrich",
-        f"## (remplacer NNN par le suffixe réel de ce fichier)",
-        f"##",
-        f"## Entrées  : {len(entries)}",
-        f"",
+        "## (remplacer NNN par le suffixe réel de ce fichier)",
+        "##",
+        f"## Entrées  : {len(target)}",
+        "",
     ]
-    for i, entry in enumerate(entries, start=1):
+    for i, entry in enumerate(target, start=1):
+        prefix = "⚠️ [source:unknown] " if entry["qualifier"] == QUALIFIER_UNKNOWN else ""
         lines.append(f"[Gap #{i} — enrichissement-manuel]")
         lines.append(f"Source rapport : {entry['source']}")
+        if prefix:
+            lines.append(f"{prefix}Qualifier manquant ou non reconnu — vérifier manuellement.")
         lines.append(entry["text"])
+        lines.append("")
+    return "\n".join(lines)
+
+
+def render_missing_sources(sandbox_name: str, entries: list, date_str: str) -> str:
+    """
+    Format source:missing (and source:unknown) entries as a
+    missing-sources acquisition checklist.
+    """
+    target = [e for e in entries if e["qualifier"] in (QUALIFIER_MISSING, QUALIFIER_UNKNOWN)]
+    lines = [
+        f"# Sources normatives manquantes — {sandbox_name}",
+        f"Date : {date_str}",
+        "",
+        "Ces sources doivent être acquises avant tout `chorus-feed --enrich`.",
+        "Workflow : acquérir le document → `chorus-pdf`/`chorus-word` → `chorus-feed --enrich`.",
+        "",
+    ]
+    for i, entry in enumerate(target, start=1):
+        prefix = "[source:unknown] " if entry["qualifier"] == QUALIFIER_UNKNOWN else ""
+        lines.append(f"## Source #{i}")
+        lines.append(f"- **Rapport d'origine** : `{entry['source']}`")
+        if prefix:
+            lines.append(f"- **⚠️ {prefix}Qualifier manquant ou non reconnu — vérifier manuellement.**")
+        lines.append("")
+        lines.append(entry["text"])
+        lines.append("")
+        lines.append("- [ ] Document acquis")
+        lines.append("- [ ] Converti (`chorus-pdf`/`chorus-word`/`chorus-excel`)")
+        lines.append("- [ ] Enrichi (`chorus-feed --enrich`)")
         lines.append("")
     return "\n".join(lines)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Harvest ENRICH-SUGGESTED markers from sandbox reports "
-                    "and emit a corpus-correctif-harvested-NNN.txt."
+        description=(
+            "Harvest ENRICH-SUGGESTED markers from sandbox reports "
+            "and emit corpus-correctif-harvested-NNN.txt (source:existing) "
+            "and/or missing-sources-NNN.md (source:missing)."
+        )
     )
     parser.add_argument("sandbox", help="Path to the sandbox directory.")
     parser.add_argument(
@@ -186,7 +261,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--out", metavar="FILE",
-        help="Override output file path (default: <sandbox>/corpus-correctif-harvested-NNN.txt)."
+        help="Override output file path for corpus-correctif (source:existing entries)."
     )
     args = parser.parse_args()
 
@@ -203,27 +278,56 @@ def main() -> int:
 
     if not entries:
         print(f"[harvest] No {MARKER} marker found in scan scope.", file=sys.stderr)
-        print(f"[harvest] Scope: workspace/**/reports/*.md, agent/explain-*.md, agent/synthese-*.md", file=sys.stderr)
+        print(f"[harvest] Scope: workspace/**/reports/*.md, agent/explain-*.md, "
+              f"agent/synthese-*.md", file=sys.stderr)
         return 0
 
-    print(f"[harvest] {len(entries)} suggestion(s) found.", file=sys.stderr)
+    existing_entries = [e for e in entries if e["qualifier"] in (QUALIFIER_EXISTING, QUALIFIER_UNKNOWN)]
+    missing_entries  = [e for e in entries if e["qualifier"] in (QUALIFIER_MISSING,  QUALIFIER_UNKNOWN)]
 
-    output = render_output(sandbox_name, entries, date_str)
+    n_existing = len([e for e in entries if e["qualifier"] == QUALIFIER_EXISTING])
+    n_missing  = len([e for e in entries if e["qualifier"] == QUALIFIER_MISSING])
+    n_unknown  = len([e for e in entries if e["qualifier"] == QUALIFIER_UNKNOWN])
 
-    if args.dry_run:
-        print(output)
-        return 0
+    print(f"[harvest] {len(entries)} suggestion(s) found: "
+          f"{n_existing} source:existing, {n_missing} source:missing, "
+          f"{n_unknown} source:unknown.", file=sys.stderr)
 
-    if args.out:
-        out_path = Path(args.out)
-    else:
-        nnn = next_nnn(sandbox)
-        out_path = sandbox / f"corpus-correctif-harvested-{nnn}.txt"
+    # --- source:existing → corpus-correctif-harvested-NNN.txt ---
+    if existing_entries:
+        correctif_output = render_correctif(sandbox_name, existing_entries, date_str)
 
-    out_path.write_text(output, encoding="utf-8")
-    print(f"[harvest] Written → {out_path}", file=sys.stderr)
-    print(f"[harvest] Next step:", file=sys.stderr)
-    print(f"[harvest]   chorus-feed {sandbox_name} {out_path.name} --enrich", file=sys.stderr)
+        if args.dry_run:
+            print("=== corpus-correctif-harvested-NNN.txt (source:existing) ===")
+            print(correctif_output)
+        else:
+            if args.out:
+                correctif_path = Path(args.out)
+            else:
+                nnn = next_nnn(sandbox, "corpus-correctif-harvested-NNN.txt")
+                correctif_path = sandbox / f"corpus-correctif-harvested-{nnn}.txt"
+            correctif_path.write_text(correctif_output, encoding="utf-8")
+            print(f"[harvest] Written → {correctif_path}", file=sys.stderr)
+            print(f"[harvest] Next step:", file=sys.stderr)
+            print(f"[harvest]   chorus-feed {sandbox_name} {correctif_path.name} --enrich",
+                  file=sys.stderr)
+
+    # --- source:missing → missing-sources-NNN.md ---
+    if missing_entries:
+        missing_output = render_missing_sources(sandbox_name, missing_entries, date_str)
+
+        if args.dry_run:
+            print("=== missing-sources-NNN.md (source:missing) ===")
+            print(missing_output)
+        else:
+            nnn_m = next_nnn(sandbox, "missing-sources-NNN.md")
+            missing_path = sandbox / f"missing-sources-{nnn_m}.md"
+            missing_path.write_text(missing_output, encoding="utf-8")
+            print(f"[harvest] Written → {missing_path}", file=sys.stderr)
+
+    if not existing_entries and not missing_entries:
+        print(f"[harvest] No entries to write (all classified as unknown?).", file=sys.stderr)
+
     return 0
 
 

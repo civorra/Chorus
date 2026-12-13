@@ -864,64 +864,77 @@ If any ⚖️ (verdict logic defect) was detected, explicitly recommend as next 
 
 L'annotation `ENRICH-SUGGESTED` permet de capitaliser une observation faite
 **pendant la lecture d'un rapport** — sans rupture de contexte, sans relancer
-un skill complet. Elle cible le cas spécifique où une règle normative est
-*présente dans le corpus* mais n'a jamais été portée dans la KB (gap de
-couverture corpus, distinct d'une limitation source).
+un skill complet. Elle cible les gaps de couverture corpus, distincts d'une
+limitation source.
 
 Ce cas échappe à tous les mécanismes automatiques existants :
 - `chorus-strengthen` détecte les écarts de tests (règles trop strictes/permissives).
 - `chorus-review-kb --decisions` détecte les articles non couverts.
 - `chorus-complete-report` lui-même ne produit pas de sortie vers `--enrich`.
 
+### Deux cas couverts (qualificatif obligatoire)
+
+| Qualificatif | Situation | Sortie du script |
+|---|---|---|
+| `` `source:existing` `` | Section normative **présente dans un fichier corpus existant** (`$SANDBOX/corpus/`) mais non extraite dans la KB | `corpus-correctif-harvested-NNN.txt` → `chorus-feed --enrich` direct |
+| `` `source:missing` `` | La norme de référence **n'est pas encore dans le corpus** (PDF à télécharger, norme à acquérir) | `missing-sources-NNN.md` → liste d'acquisition |
+
+Le qualificatif est **obligatoire** — un marqueur sans qualificatif reconnu génère
+un avertissement (`[WARN]`) et est classé `source:unknown` (apparaît dans les deux
+fichiers avec un préfixe ⚠️).
+
 ### Quand annoter
 
 Annoter avec `ENRICH-SUGGESTED` quand, en lisant le rapport, on observe :
 - Un élément classé `✅ Source limitation confirmed` mais dont la règle normative
-  correspondante **existe dans le corpus source** (document déjà présent dans
-  `$SANDBOX/corpus/`) sans avoir été extrait dans la KB.
-- Un verdict `_a_confirmer` ou un fallback déclaratif dont la résolution réelle
-  est bloquée par l'absence d'une entrée catalogue — et cette entrée est fondée
-  sur un texte normatif en main (pas un arbitrage métier ouvert).
+  correspondante **existe dans le corpus source** (document déjà présent) : → `source:existing`
+- Un verdict `_a_confirmer` ou un fallback déclaratif dont la résolution nécessite
+  une source normative **non encore acquise** : → `source:missing`
 
-Ne pas annoter si le gap nécessite l'acquisition d'une source normative
-supplémentaire ou un arbitrage expert — c'est un `❓ Still unresolved`, pas
-un `ENRICH-SUGGESTED`.
+Ne pas annoter si le gap nécessite un arbitrage expert sans référence normative
+documentée — c'est un `❓ Still unresolved`.
 
 ### Syntaxe
 
-Insérer directement dans le corps du rapport `.md` au point exact de
-l'observation, sous forme de blockquote Markdown :
+**Cas A — `source:existing`** (section ignorée dans un fichier existant) :
 
 ```markdown
-> 🌱 **ENRICH-SUGGESTED** — <référence normative courte> : <description du gap>.
-> <Texte normatif candidat, extrait de la source, ou paraphrase précise.>
-> <Indiquer le fichier corpus source si non évident.>
+> 🌱 **ENRICH-SUGGESTED** `source:existing` — corpus/019-fips186-5-dss.md §7
+> EdDSA Ed25519/Ed448 : section présente dans le PDF source mais non extraite.
+> <texte normatif ou paraphrase directement utilisable par chorus-feed --enrich>
+```
+
+**Cas B — `source:missing`** (source normative absente du corpus) :
+
+```markdown
+> 🌱 **ENRICH-SUGGESTED** `source:missing` — NIST SP 800-186 (Curves for ECC)
+> url: https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-186.pdf
+> Contenu visé : courbes Edwards pour ECDH/EdDSA — acquisition requise avant enrich.
 ```
 
 Exemple réel (sandbox `08-ANSSI-PG-083-CENTRIC`) :
 
 ```markdown
-> 🌱 **ENRICH-SUGGESTED** — FIPS 186-5 §7 EdDSA/Ed25519 : mécanisme de signature
-> sur courbes de Montgomery non couvert par `catalogue_mecanisme_asym`.
+> 🌱 **ENRICH-SUGGESTED** `source:existing` — FIPS 186-5 §7 EdDSA/Ed25519
+> Mécanisme de signature sur courbes de Montgomery non couvert par `catalogue_mecanisme_asym`.
 > Source : `corpus/019-fips186-5-dss.md` — §7 absent de l'extraction actuelle.
-> Fix : extraire §7, puis `chorus-feed ... corpus/019-fips186-5-dss.md --enrich`.
+> Fix : réextraire §7, puis `chorus-feed 08-ANSSI-PG-083-CENTRIC corpus/019-fips186-5-dss.md --enrich`.
 ```
 
 ### Collecte automatique
 
-`scripts/harvest-enrich-suggestions.py` scanne tous les rapports du sandbox
+`scripts/harvest-enrich-suggestions.py` v2 scanne tous les rapports du sandbox
 (`workspace/**/reports/*.md`, `agent/explain-*.md`, `agent/synthese-*.md`) et
-agrège les occurrences en un `corpus-correctif-harvested-<NNN>.txt` prêt pour
-`chorus-feed <sandbox> corpus-correctif-harvested-<NNN>.txt --enrich`.
+produit les fichiers selon le qualificatif :
 
 ```bash
 python3 scripts/harvest-enrich-suggestions.py <sandbox-path>
-# → <sandbox>/corpus-correctif-harvested-001.txt
+# source:existing → <sandbox>/corpus-correctif-harvested-001.txt
+# source:missing  → <sandbox>/missing-sources-001.md
 
 # Prévisualiser sans écrire :
 python3 scripts/harvest-enrich-suggestions.py <sandbox-path> --dry-run
 ```
 
-L'annotation reste dans le rapport `.md` après collecte — elle est idempotente
-(relancer le script avec de nouvelles annotations produit un nouveau fichier
-`-002.txt` sans écraser le précédent).
+L'annotation reste dans le rapport `.md` après collecte — le script est idempotent
+(relancer avec de nouvelles annotations produit `-002.txt` / `-002.md` sans écraser).
