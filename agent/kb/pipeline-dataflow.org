@@ -246,6 +246,61 @@ Intermediate verdict slots produced by an agent MUST be distinct per agent.
 Never reuse =statut_conformite= as an intermediate slot name — it is the reserved
 terminal slot read by =run.pl= for the compliance rate calculation.
 
+* chorus-corpus-add artefacts (ENG-103)
+  :PROPERTIES:
+  :CATEGORY: DataContract
+  :COMPONENT: chorus-corpus-add
+  :END:
+
+The =chorus-corpus-add= skill (ENG-103) produces the following artefacts
+during an incremental corpus addition to an existing, KB-initialised sandbox.
+
+** Git artefacts
+
+| Artefact | Location | Description |
+|---|---|---|
+| =corpus-add/pre-<NNN>= | annotated git tag | Pre-add snapshot; manifest in tag message (date, file, hash, KB hash, skill version) |
+| =corpus-add/<NNN>-<slug>= | git branch | All writes during the add; merged into =B0= on operator confirmation |
+| =corpus-add: *=  commits | on branch | One atomic commit per phase (normalisation, patchs, feed per agent) |
+
+** File artefacts
+
+| Artefact | Location | Committed? | Description |
+|---|---|---|---|
+| =corpus/<NNN>-<slug>.md= | sandbox root | ✅ Yes | The normalised corpus file |
+| =corpus-add-report.md= | sandbox root | ⛔ No (.gitignore) | Impact report: section assignment, thesaurus delta, threshold delta, diffs |
+| =index.org= (updated) | sandbox root | ✅ Yes | New entry under =* Integrated corpus= |
+| =SCOPING.md= (patched) | sandbox root | ✅ Yes | Append-only: Corpus reviewed + section assignment rows |
+| =CORPUS-DIRECTIVES.md= (patched) | sandbox root | ✅ Yes | Append-only: Sources, version pinning, no_auto_rules, thesaurus seed |
+| =corpus/<existing-NNN>-<agent>.md= | corpus/ | ✅ Yes | Agent files updated in Phase 6 (pre-split mode only) |
+| =agent/.kb-hash= | agent/ | ⛔ Not tracked | Invalidated by rollback; rebuilt by next =chorus-check= |
+
+** Phase flow
+
+#+begin_example
+Phase 0  — pre-flight (read-only)
+Phase 1  → corpus-add/pre-<NNN> tag + corpus-add/<NNN>-<slug> branch
+Phase 2  → corpus/<NNN>-<slug>.md + index.org [commit]
+Phase 3  — classification (no write)
+Phase 4  — delta analysis (no write)
+Phase 5  → CORPUS-DIRECTIVES.md (patch) + SCOPING.md (patch) [commit]
+Phase 6  → corpus/<NNN>-<agent>.md (append, pre-split only) [commit]
+Phase 7  → chorus-feed --enrich Mode B (owns .chorus-wip.md lifecycle)
+Phase 8  → corpus-add-report.md § Comparaison; merge or rollback decision
+#+end_example
+
+** Rollback artefacts
+
+| Action | Effect |
+|---|---|
+| =chorus-corpus-add <sandbox> --rollback <NNN>= | =git switch <B0>= + =git branch -D corpus-add/<NNN>-<slug>= + delete =.chorus-wip.md= + invalidate =.kb-hash= |
+| Tag =corpus-add/pre-<NNN>= | Preserved indefinitely after rollback |
+
+** See also
+
+- =chorus-corpus-add.md= — full skill (phases 0–8, interface, invariants)
+- ADR-026 — design decisions (append-only, git snapshot, Mode B relay)
+
 * Cross-references
   :PROPERTIES:
   :CATEGORY: Reference

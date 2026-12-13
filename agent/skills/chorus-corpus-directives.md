@@ -141,9 +141,16 @@ If missing is non-empty:
 4. On `--enrich` — compare the corpus file's declared source (from its
    header, or an explicit statement from the operator) against the
    `Sources` table already present in `CORPUS-DIRECTIVES.md`.
-   - Match found: proceed directly to `chorus-feed`, no update needed.
-   - No match: pause, classify the new source against the four questions
-     below, append it to the file, then proceed.
+      - Match found: proceed directly to `chorus-feed`, no update needed.
+     - No match — **preferred path**: if the sandbox is already KB-initialised
+       (`SCOPING.md CONFIRMED` + at least one `chorus-feed` Mode A done), use
+       `chorus-corpus-add <sandbox> <file>` (ENG-103) instead of calling
+       `chorus-feed --enrich` directly. `chorus-corpus-add` Phase 5 updates
+       `CORPUS-DIRECTIVES.md` in append-only mode and handles the full safety
+       workflow (snapshot, classification, delta analysis, patchs, rollback).
+       When called from a plain `--enrich` without `chorus-corpus-add`:
+       pause, classify the new source against the four questions below,
+       append it to the file, then proceed.
 
 ## The four structuring questions
 
@@ -228,3 +235,8 @@ Example: `Art. 5a(23) CIR 2024/2982 ⇒ ARF v1.x §6.6.3`
 - **Independent of `chorus-import-project`** — that skill aligns an
   engineer's project/dossier data against an existing KB (Phase B
   instance data); this skill governs corpus/KB construction (Phase A).
+- **Downstream of `chorus-corpus-add`** — when a new file is added to an
+  existing, initialised sandbox, `chorus-corpus-add` Phase 5 invokes the
+  append-only update of this file (four structuring questions for `new-source`,
+  version pinning note for `amendment`, `no_auto_rules` entry for `context`).
+  This skill is never called directly in that path.

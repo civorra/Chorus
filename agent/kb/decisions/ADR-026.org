@@ -1,0 +1,99 @@
+#+TITLE: ADR-026 — chorus-corpus-add: append-only, git-snapshot, Mode B relay
+#+DATE: 2026-12-13
+#+STATUS: accepted
+#+DOMAIN: skills · pipeline · corpus
+#+ENG: ENG-103
+
+* Context
+
+A sandbox whose KB is already initialised (=SCOPING.md CONFIRMED= + at least one
+=chorus-feed= Mode A completed) has no safe, dedicated entry point for adding a
+new corpus file. The existing tools either over-destroy (=--rescan=), over-rebuild
+(=--split=), or silently miss classification and version pinning (plain
+=chorus-feed --enrich=).
+
+Three design choices had to be made explicit for the =chorus-corpus-add= skill:
+
+1. How to protect the existing KB from an interrupted or erroneous add?
+2. How to update =SCOPING.md= and =CORPUS-DIRECTIVES.md= without touching
+   existing decisions?
+3. When and how to trigger =chorus-feed= rule generation?
+
+* Decision
+
+** D1 — Git snapshot: mandatory annotated tag + dedicated branch
+
+Before any write, create an annotated git tag =corpus-add/pre-<NNN>= on the
+current HEAD and switch to a dedicated branch =corpus-add/<NNN>-<slug>=.
+
+All writes during the add (normalisation, patch, feed per agent) are committed
+atomically on that branch. =B0= (the base branch) is never touched until the
+operator confirms the merge in Phase 8.
+
+Rollback is =git branch -D corpus-add/<NNN>-<slug>= from =B0= — deterministic,
+no manifest file to maintain, no dependency on a bespoke snapshot directory.
+
+Prerequisite: every sandbox must be a git repository. Phase 0 enforces this
+(hard stop if not a git repo, dirty working tree, or detached HEAD).
+
+** D2 — SCOPING.md and CORPUS-DIRECTIVES.md: append-only, never restructure
+
+Phase 5 may only add rows or notes to these two files. It never modifies:
+=## Agents=, =## Domain Frames=, =## Control slots=, =## BOARD slots=,
+=## Inter-Frame relationships= in =SCOPING.md=.
+
+If the new file introduces a Frame type or slot not covered by any existing agent,
+=chorus-corpus-add= raises =STRUCTURE-CHANGE=: sets =SCOPING.md= to =DRAFT= and
+stops. The operator must extend the structure via =chorus-corpus-scoping= and
+re-confirm before resuming the add.
+
+Rationale: the append-only rule prevents silent structural regressions on
+already-validated KBs. Structural extension is a deliberate, confirmed operation —
+not an implicit side-effect of adding a file.
+
+** D3 — Rule generation: relay to chorus-feed Mode B, not in-skill
+
+=chorus-corpus-add= never generates YAML rules or Helpers.pm. Phase 7 passes
+control to =chorus-feed --enrich= (Mode B) with the sandbox and the new file as
+arguments. Mode B owns the =.chorus-wip.md= lifecycle, the coverage report
+(Phase B4.5), and the stability point check.
+
+Rationale: rule generation is Mode B's single responsibility. Duplicating it in
+=chorus-corpus-add= would create a maintenance divergence and risk coverage
+reporting inconsistencies.
+
+* Positive consequences
+
+- Rollback is always possible without manual file recovery.
+- =SCOPING.md= and =CORPUS-DIRECTIVES.md= remain stable after each add; decisions
+  made during the original scoping pass are preserved.
+- Rule generation benefits from Mode B's existing coverage and stability logic.
+- The git branch gives a clean audit trail of exactly what changed per add.
+
+* Negative consequences / accepted trade-offs
+
+- Every sandbox must be a git repository — a stricter requirement than the other
+  corpus skills (which only recommend git).
+- The two-command workflow (=chorus-corpus-add= for the wrapper, =chorus-feed=
+  for rules) is slightly more complex than a single command.
+- =STRUCTURE-CHANGE= stops the add mid-flight — the operator must run
+  =chorus-corpus-scoping= and re-confirm before resuming. This is intentional
+  but may feel abrupt.
+
+* Rejected alternatives
+
+| Alternative | Reason for rejection |
+|-------------|----------------------|
+| Bespoke snapshot directory (=.snapshots/=) | Git is already the VCS; a parallel snapshot system duplicates state and can diverge silently |
+| Auto-restructure SCOPING.md on STRUCTURE-CHANGE | Risks overwriting confirmed agent/Frame decisions with LLM-inferred ones; manual confirmation is safer |
+| Generate YAML rules inside =chorus-corpus-add= | Duplicates Mode B; coverage report and SP check would need re-implementation |
+| Use =--rescan= / =--split= for incremental adds | These rebuild the entire corpus split, not just the new file; too destructive for a confirmed KB |
+
+* References
+
+- =agent/skills/chorus-corpus-add.md= — full skill (phases 0–8)
+- =agent/skills/chorus-corpus-scoping.md= — decision table update (ENG-103)
+- =agent/skills/chorus-corpus-directives.md= — append-only note (ENG-103)
+- =agent/skills/chorus-feed.md § Phase B-1= — metadata verification (ENG-103)
+- =agent/kb/pipeline-dataflow.org § chorus-corpus-add artefacts= (ENG-103)
+- ENG-103 — Nouveau skill chorus-corpus-add
