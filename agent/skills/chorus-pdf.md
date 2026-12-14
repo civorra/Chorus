@@ -475,6 +475,9 @@ def extract_top_level_sections(pdf_path, total_pages):
         # Compute end pages
         sections = [[slug, start, raw[i+1][1]-1 if i+1 < len(raw) else total_pages]
                     for i, (slug, start) in enumerate(raw)]
+        # Include cover pages before the first bookmark (e.g. pages 1-2 before TOC)
+        if sections and sections[0][1] > 1:
+            sections[0][1] = 1
         # Merge sections shorter than MIN_SECTION_PAGES
         merged = [sections[0]]
         for entry in sections[1:]:
@@ -543,10 +546,11 @@ reader = pypdf.PdfReader(PDF_PATH)
 if reader.is_encrypted:
     reader.decrypt('')
 
-# Sequential NNN prefix for corpus-context (not used in import-context)
-if CONTEXT == 'corpus':
-    existing = glob.glob(os.path.join(SPLIT_DIR, '[0-9][0-9][0-9]-*'))
-    last_num = max(
+    # Sequential NNN prefix for corpus-context — based on corpus/ (final .md destination),
+    # NOT on split/ (which is a transient working directory and must not drive numbering)
+    if CONTEXT == 'corpus':
+        existing = glob.glob(os.path.join(sandbox, 'corpus', '[0-9][0-9][0-9]-*'))
+        last_num = max(
         (int(m.group(1)) for f in existing
          for m in [re.match(r'(\d{3})', os.path.basename(f))] if m),
         default=0
