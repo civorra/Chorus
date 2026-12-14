@@ -266,6 +266,169 @@ corpus numbering sequence and misclassify the document as normative source mater
 This guard makes the distinction deterministic and unambiguous — the operator never
 needs to remember to pass `--output-dir` for a project document.
 
+### 0.1b Guard — `--convert-split` (ENG-105)
+
+> **Trigger:** `--convert-split` is present in the args. This phase intercepts
+> execution **after PDF path resolution (Phase 0.2) and before output filename
+> resolution (Phase 0.3)**. It manages the sequential, one-section-per-session
+> conversion of all sub-PDFs produced by ENG-104's split. ECA processes one
+> section then exits — the webapp (or operator) re-invokes the same command at
+> the next `DONE` to resume.
+
+> ⛔ **`--convert-split` is mutually exclusive with `--batch` and `--output-dir`.**
+> Abort immediately with an error if any combination is detected.
+
+**Step 1 — Locate split directory**
+
+```
+split_dir = dirname(PDF_PATH) + "/split/"
+```
+
+If `split_dir` does not exist or contains no `.pdf` files → abort:
+```
+⛔ Aucun répertoire split/ trouvé dans dirname(<PDF_PATH>).
+   Lancez d'abord chorus-pdf <sandbox> <file.pdf> pour déclencher le split (ENG-104).
+```
+
+**Step 2 — List sub-PDFs**
+
+```python
+sub_pdfs = sorted(glob.glob(os.path.join(split_dir, '*.pdf')))
+```
+
+The NNN prefix produced by ENG-104's split script guarantees lexicographic order =
+document order.
+
+**Step 3 — Read or create `.chorus-split-state-<slug>.json`**
+
+State file location: `$SANDBOX/.chorus-split-state-<slug>.json`
+(`<slug>` = slug of the original PDF passed as `<file.pdf>`, e.g. `2026-ipsasb-hb`).
+
+**First invocation (state file absent):**
+
+Profile each sub-PDF via `profile_pdf()` from Phase 0.0.3 (0 API calls, < 3 s per file)
+to auto-select the conversion mode. Display the full plan before writing the state file:
+
+```
+[chorus-pdf] --convert-split — <N> sections détectées dans split/
+[chorus-pdf] Profilage en cours…
+
+[chorus-pdf] Plan de conversion :
+  #   Fichier                                             Pages  Mode        Est. coût
+  ─────────────────────────────────────────────────────────────────────────────────────
+  01  001-<slug>.pdf                                        20p  --hybrid    $0.49
+  02  002-<slug>.pdf                                       124p  --hybrid    $0.48
+  …
+  <N>  <NNN>-<slug>.pdf                                   XXXp  --<mode>    $X.XX
+  ─────────────────────────────────────────────────────────────────────────────────────
+  TOTAL                                                  XXXXp               ~$XX.XX
+```
+
+Cost estimate per section: `est_cost = round((pages / 1000) * 0.25, 2)` (hybrid/auto);
+`0.00` for text mode (no API calls).
+
+State file schema:
+```json
+{
+  "source_pdf": "<relative path from $SANDBOX>",
+  "split_dir":  "<relative path from $SANDBOX>",
+  "created":    "YYYY-MM-DD",
+  "sections": [
+    {
+      "file":          "<NNN-slug.pdf>",
+      "pages":         <N>,
+      "mode":          "--hybrid",
+      "reason":        "<profile reason — e.g. vec>20%>",
+      "fig_pages_est": <M>,
+      "cost_est":      <X.XX>,
+      "status":        "pending",
+      "output":        null,
+      "converted_at":  null
+    }
+  ],
+  "summary": {
+    "total":          <N>,
+    "done":           0,
+    "pending":        <N>,
+    "total_cost_est": <X.XX>,
+    "cost_done":      0
+  }
+}
+```
+
+Statuses: `pending` → `in_progress` → `done` | `error`.
+
+**Subsequent invocations (state file present):**
+
+```
+[chorus-pdf] --convert-split — reprise depuis .chorus-split-state-<slug>.json
+[chorus-pdf] Progression : <done>/<total> ✅  <pending>/<total> ⏳
+```
+
+**Step 4 — Find the next section**
+
+Scan `sections[]` for the first entry with `status == "pending"`.
+
+If all sections are `done` → print and exit:
+```
+[chorus-pdf] ✅ Conversion terminée — <total>/<total> sections.
+   Prochaine étape : chorus-feed <sandbox> corpus/<NNN>-<slug>-vision.md (par section)
+```
+
+If the first non-done section is `error` → warn and exit without processing further:
+```
+⚠️ La section <N> (<file>) est en erreur (chorus-markdown ❌ H1).
+   Corrigez manuellement avant de relancer --convert-split.
+   Sections suivantes bloquées.
+```
+
+**Step 5 — Convert the next section**
+
+Mark the section `in_progress` in the state file, then run the normal `chorus-pdf`
+pipeline for that sub-PDF:
+
+- **Target PDF:** `split_dir/<section.file>`
+- **Mode:** `section.mode` from profile (passed as explicit flag — bypasses Phase 0.0)
+- **Output:** `$SANDBOX/corpus/` with NNN prefix (Phase 0.3a) — the NNN prefix already
+  carried by `section.file` determines the final corpus sequence number; ECA must use
+  `--out <NNN>-<slug>` explicitly to preserve it and avoid re-numbering conflicts
+- **Phase 3.5 `chorus-markdown`:** ⛔ **not optional** — runs after every section
+
+After `chorus-markdown`:
+- `⚠️` advisory → `status: "done"` — note the warning in the state entry (`"markdown_warnings": true`)
+- `❌` H1 critical → `status: "error"` — update state, print error, stop:
+  ```
+  ❌ Section <N>/<total> — chorus-markdown H1 critique.
+     Fichier : <output.md>
+     Corrigez avant de relancer --convert-split.
+  ```
+
+**Step 6 — Update state and exit**
+
+On successful completion of section N:
+```python
+sections[N]["status"]       = "done"
+sections[N]["output"]       = "<relative path to produced .md>"
+sections[N]["converted_at"] = "<ISO 8601 timestamp>"
+summary["done"]     += 1
+summary["pending"]  -= 1
+summary["cost_done"] = round(summary["cost_done"] + sections[N]["cost_est"], 2)
+```
+
+Write the updated state file, then print and exit:
+```
+[chorus-pdf] ✅ Section <N>/<total> terminée → corpus/<NNN>-<slug>-vision.md
+[chorus-pdf] <remaining> section(s) restante(s).
+[chorus-pdf] Relancez : chorus-pdf <sandbox> <original-file.pdf> --convert-split
+   (la webapp relance automatiquement au prochain DONE)
+```
+
+**Do NOT continue** to Phase 0.3 or any subsequent phase for this invocation.
+
+> ⛔ **`chorus-feed` is out of scope.** `--convert-split` handles PDF → Markdown only.
+> Running `chorus-feed` on each section is a separate step, done manually after all
+> sections are converted (or via a future `--feed-split` option).
+
 ### 0.3 Resolve the output filename
 
 Two modes depending on whether `--output-dir <path>` is provided:
