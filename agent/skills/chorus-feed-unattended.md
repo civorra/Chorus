@@ -581,10 +581,72 @@ Determine next state — **evaluate in this exact order** (SP1/SP2 take priority
 ```
 
 **Arrêt sur limite (status: "stopped_max_passes", ni SP1 ni SP2 atteint) :**
+
+Lire les champs du checkpoint (`deferred_c`, `new_rules_this_pass`,
+`deferred_unchanged_passes`, `unresolved_deferred_notes`) pour diagnostiquer le
+cas applicable — affiché SEUL dans le message, sans cumuler les blocs.
+
+**Priorité de détection :** Cas A (`deferred_c > 0`) prime → Cas B (`new_rules_this_pass > 0`) →
+Cas D (`deferred_unchanged_passes ≥ 3`) → Cas C (cas résiduel, tous les autres = 0).
+
+**Cas A — `deferred_c > 0` (dépendances inter-agents non résolues) :**
 ```
 ⚠️ Limite max_passes atteinte avant convergence.
-   Deferred-C: DC encore présents (déblocables). Passes effectuées : P/MAX.
-   Relancer : chorus-feed <sandbox> --unattended  (ou augmenter --max-passes)
+   Passes effectuées : P/MAX.
+
+   Diagnostic [Cas A] — deferred_c=DC : dépendances inter-agents non résolues.
+   L'agent bloquant est identifiable dans unresolved_deferred_notes[*].reason.
+
+   Commande de récupération :
+     chorus-feed <sandbox> --enrich <corpus-agent-bloquant>
+     puis : chorus-feed <sandbox> --unattended
+
+   Rapport : $SANDBOX/agent/autofeed-report-<NNN>.md
+```
+> **Slug agent bloquant :** lire `unresolved_deferred_notes[*].reason` dans le
+> checkpoint. Le motif contient généralement la référence de l'agent dépendant
+> (ex. `multi-element: needs agent-classification`). Si ambigu : afficher le
+> motif brut et inviter l'opérateur à cibler manuellement.
+
+**Cas B — `deferred_c == 0` ET `new_rules_this_pass > 0` (génération encore active) :**
+```
+⚠️ Limite max_passes atteinte avant convergence.
+   Passes effectuées : P/MAX.
+
+   Diagnostic [Cas B] — new_rules_this_pass=N : génération encore active, budget épuisé.
+
+   Commande de récupération :
+     chorus-feed <sandbox> --unattended --max-passes <MAX+4>
+
+   Rapport : $SANDBOX/agent/autofeed-report-<NNN>.md
+```
+
+**Cas D — `deferred_c == 0` ET `new_rules_this_pass == 0` ET `deferred_unchanged_passes ≥ 3` (stagnation confirmée) :**
+```
+⚠️ Limite max_passes atteinte avant convergence.
+   Passes effectuées : P/MAX.
+
+   Diagnostic [Cas D] — unchanged_passes=DUP≥3, new_rules=0, deferred_c=0.
+   Stagnation confirmée — SP1 sera atteint à la prochaine passe.
+
+   Commande de récupération :
+     chorus-feed <sandbox> --unattended --max-passes <MAX+1>
+     → SP1 sera atteint à la prochaine passe
+
+   Rapport : $SANDBOX/agent/autofeed-report-<NNN>.md
+```
+
+**Cas C — `deferred_c == 0` ET `new_rules_this_pass == 0` ET `deferred_unchanged_passes == 0` (passe de confirmation manquante) :**
+```
+⚠️ Limite max_passes atteinte avant convergence.
+   Passes effectuées : P/MAX.
+
+   Diagnostic [Cas C] — deferred_c=0, new_rules=0, unchanged_passes=0.
+   Une passe de confirmation manquante.
+
+   Commande de récupération :
+     chorus-feed <sandbox> --unattended --max-passes <MAX+1>
+
    Rapport : $SANDBOX/agent/autofeed-report-<NNN>.md
 ```
 
