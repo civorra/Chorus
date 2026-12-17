@@ -34,6 +34,12 @@ Deferred reasons (use one per entry):
 - `procedural` — rule describes a process without a numeric threshold
 - `too-ambiguous` — section wording is insufficiently precise to codify reliably
   *(only valid after Step 2b retry has failed — see below)*
+- `no-frame-target` — article is normative (contains a deontic clause) but no existing
+  `type_element` in the agent's ontology covers its subject; a new Frame type or
+  `type_element` value is needed. Always tagged `⏭-C` (Contextual — unblocked once
+  the ontology is extended in a later `--enrich` pass, no corpus revision required).
+  ⚠️ This reason is set by Phase 5 of `chorus-feed` via the ENG-086 gate — do NOT
+  use `too-ambiguous` or silently skip when no Frame-cible is the actual cause.
 
 **Sub-type tags ⏭-S / ⏭-C** (append to the reason, inline — e.g. `too-ambiguous / ⏭-S`):
 
