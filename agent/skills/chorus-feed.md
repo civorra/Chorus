@@ -1430,6 +1430,34 @@ Points to watch:
 > (see inline comment rules in `chorus-engine-yaml.md § Rule Documentation Standard`).
 > A rule without its header is **incomplete** — treat it as a generation defect.
 
+> **⚠️ Gate — article with no Frame-cible → mandatory Deferred-C (ENG-086)**
+> Before authoring a YAML rule for any normative article within a PRIMARY section:
+> check whether at least one `type_element` value in the agent's ontology can be
+> associated with the article's content (direct Frame type, or sub-type via pattern).
+>
+> **If no Frame-cible is available** (no existing `type_element` covers the article's
+> subject), **do NOT silently skip the article.** Instead, generate an explicit
+> ⏭ Deferred-C entry in the Phase 6.5 coverage report:
+>
+> | Section / Article | Reason | retry-note | Suggested action |
+> |---|---|---|---|
+> | §\<N\> — \<title\> | `no-frame-target` | \<what type_element would be needed\> | Add `type_element` to ontology or create new Frame |
+>
+> **Why:** a silently skipped article is **invisible to all downstream tools** —
+> `chorus-review-kb`, `chorus-strengthen`, and the Phase 6.5 coverage report will
+> never signal it. Only an explicit Deferred-C entry makes the gap actionable.
+> (Incident: Art. 19 arrêté 1986, sandbox 03-contruction-bois-HABITATION — escaliers
+> encloisonnés, STATUS: PRIMARY, produced neither rule nor Deferred — ENG-086.)
+>
+> **Deontic detection heuristic:** an article contains normative content if it includes
+> at least one of: `doit`, `doivent`, `shall`, `must`, `obligatoire`, `interdit`,
+> `est tenu de`, `ne peut pas`. Purely procedural or rationale-only articles without
+> deontic clauses may be classified ⛔ Out of scope instead.
+>
+> **Sub-type:** `no-frame-target` Deferred entries are always tagged `⏭-C` (Contextual)
+> — the rule is expressible once the right `type_element` or Frame is added in a
+> subsequent `--enrich` pass; no corpus revision is required.
+
 For each rule in the `Rule catalog` of each KB:
 
 ```yaml
