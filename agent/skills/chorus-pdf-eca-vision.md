@@ -694,11 +694,20 @@ grep -c '\[FIGURE_ECA:' "$SANDBOX/corpus/<slug>-eca-vision.md" || echo "0"
   Images conservées   : corpus/img/<slug>/ (NNN PNG)
 ```
 
-### 3.3 Enchaîner chorus-markdown (optionnel mais recommandé)
+### 3.3 ⛔ Enchaîner chorus-markdown — OBLIGATOIRE (identique à --hybrid)
+
+> ⛔ **Non optionnel** — même règle que `chorus-pdf.md` Phase 3.5 :
+> `chorus-markdown` DOIT être lancé immédiatement après la fin de la Phase 2,
+> avant de rendre le contrôle à l'utilisateur. Les défauts d'extraction
+> (tableaux aplatis, ratio de mots anormal) ne sont pas visibles dans les
+> logs de Phase 1/2 — ils n'apparaissent que sur le `.md` comparé à la source.
+> L'omission invalide la chaîne qualité.
 
 ```
 chorus-markdown <sandbox> corpus/sources/<pdf-file> corpus/<slug>-eca-vision.md --report
 ```
+
+Le rapport est écrit dans `workspace/reports/markdown-check-<slug>-eca-vision.md`.
 
 ---
 
