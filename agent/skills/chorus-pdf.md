@@ -11,6 +11,7 @@
 | **`--hybrid`** | `chorus-pdf-_shared-text-hybrid.md` + Phase 1.5 in `chorus-pdf-hybrid.md` → `chorus-pdf-hybrid.md` |
 | **`--auto`** | `chorus-pdf-_shared-auto-images.md` → `chorus-pdf-auto.md` |
 | **`--images`** | `chorus-pdf-_shared-auto-images.md` → `chorus-pdf-images.md` |
+| **`--eca-vision`** | `chorus-pdf-eca-vision.md` (ENG-106 — vision via session ECA, sans ANTHROPIC_API_KEY) |
 
 > `call_claude_with_retry()` is defined in this file (Phase 2 intro) — available to all modes.
 > Load this file first, then the mode sub-skill(s).
@@ -35,6 +36,7 @@ capability:
 | **Hybrid** | `--hybrid` | `pdfminer` for text on ALL pages + Claude vision on cropped figures only | ✅ `ANTHROPIC_API_KEY` | ✅ described (precise crop) | ✅ `pdfplumber` — Markdown pipe table | `<slug>-vision.md` |
 | **Text** (fallback) | *(none — no API key)* | `pdfminer.six` | ❌ not required | `[FIGURE — not extracted]` placeholder | ✅ `pdfplumber` — Markdown pipe table | `<slug>-text.md` |
 | **Images** | `--images` | `pdftoppm` 150 DPI + vision LLM on all pages | ✅ `ANTHROPIC_API_KEY` | ✅ described (exhaustive) | ⚠️ not reconstructed | `<slug>-vision.md` |
+| **ECA Vision** | `--eca-vision` | `pdftoppm` 150 DPI → PNG → vision via session ECA (Playwright MCP) | ❌ not required | ✅ described via ECA vision | ✅ `pdfplumber` — Markdown pipe table | `<slug>-eca-vision.md` |
 
 **Choosing a mode:**
 
@@ -215,8 +217,8 @@ Log the selected mode **before** proceeding:
 Then activate the selected mode exactly as if the user had passed the corresponding flag.
 
 > ⚠️ **Explicit flags always take precedence.**
-> `--auto`, `--hybrid` and `--images` bypass Phase 0.0 entirely (no probe, no profile).
-> Each performs its own pre-flight key check at module level.
+> `--auto`, `--hybrid`, `--images` and `--eca-vision` bypass Phase 0.0 entirely (no probe, no profile).
+> Each performs its own pre-flight check at module level (`--eca-vision` → Phase 0.1 playwright-mcp gate).
 > Phase 0.0 is only entered when the user provides **no mode flag**.
 
 > ℹ️ **Fallback si profile_pdf() échoue** (pdfminer non installé, PDF corrompu…) :
@@ -1499,6 +1501,13 @@ eca__read_file("$ENGINE/agent/skills/chorus-pdf-auto.md")
 eca__read_file("$ENGINE/agent/skills/chorus-pdf-_shared-auto-images.md")
 eca__read_file("$ENGINE/agent/skills/chorus-pdf-images.md")
 ```
+
+**ECA Vision mode (`--eca-vision`) — ENG-106:**
+```
+eca__read_file("$ENGINE/agent/skills/chorus-pdf-eca-vision.md")
+```
+> ⚠️ Ne pas appeler `claude-python` en Phase 3 pour ce mode — Phase 1 (Python) et Phase 2 (ECA)
+> sont orchestrées directement par la session ECA. Phase 3 §3.1 (`claude-python`) est sautée.
 
 > After mode sub-skill loaded → proceed to Phase 3 (Execute and validate).
 
