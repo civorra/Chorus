@@ -371,8 +371,12 @@ img_name = Path(img_path).name          # ex: "page_016.png"
 W = manifest[img_name]["width"]
 H = manifest[img_name]["height"]
 
-# b. Redimensionner le viewport aux dimensions exactes de CETTE page
-playwright__browser_resize(W, H)
+# b. Redimensionner le viewport — largeur = image, hauteur = safe (800px)
+# ⛔ Ne PAS utiliser H comme hauteur viewport en mode headed :
+#    si H > résolution écran physique (ex. 1754 > 1440), la fenêtre est tronquée
+#    et la capture est silencieusement incomplète.
+# Fix : viewport hauteur fixe "safe" (800px suffit), fullPage=true pour la capture.
+playwright__browser_resize(W, 800)
 
 # c. Mettre à jour view.html : src = img_name
 #    (eca__edit_file sur corpus/img/<slug>/view.html — remplacer src="")
@@ -387,8 +391,10 @@ playwright__browser_evaluate(
 )
 # Si False → log WARNING, conserver le marqueur original, marquer tâche ⚠️, passer au suivant
 
-# f. Screenshot → Claude Vision analyse avec prompt ciblé graphiques
-playwright__browser_take_screenshot()
+# f. Screenshot pleine page → Claude Vision analyse avec prompt ciblé graphiques
+# ⛔ fullPage=True obligatoire : capture le contenu scrollable complet,
+#    indépendamment de la hauteur physique de la fenêtre headed.
+playwright__browser_take_screenshot(fullPage=True)
 
 → Prompt Vision obligatoire (à formuler explicitement dans le message à Claude) :
 
@@ -500,5 +506,6 @@ chorus-markdown <sandbox> corpus/sources/<pdf-file> corpus/<slug>-eca-vision.md 
 | `LTFigure` bbox = page entière | PDF à Form XObjects → `LTFigure` ratio=1.00 sur chaque page → inutilisable | ⛔ Ne pas utiliser `LTFigure` bbox pour la détection — utiliser la densité `LTTextBox` (Phase 1a) |
 | `TEXT_DENSITY_THRESHOLD` trop bas | Pages mixtes (texte + diagramme) exclues de la vision | Ajuster le seuil — défaut 50 convient aux normes techniques ; hausser pour corpora très denses |
 | `pdftoppm` sur **toutes** les pages | Comportement `--images` (toutes pages en PNG) | ⛔ `pdftoppm` uniquement sur `vision_pages` (n_texts ≤ seuil) — Phase 1b |
+| Viewport H = dimensions image (ex. 1754px) en mode headed | Fenêtre tronquée si H > résolution écran (ex. 1440px) → capture silencieusement incomplète | ⛔ `playwright__browser_resize(W, 800)` + `fullPage=True` — hauteur viewport fixe safe, scroll géré par fullPage (Phase 2.5b/f) |
 | Vision retranscrit le texte de la page | Contenu redondant avec pdfminer | ⛔ Prompt Phase 2.5f obligatoire : "ne pas retranscrire le texte, graphiques uniquement" |
 | Page texte passe le seuil densité | Marqueur `[FIGURE_ECA:]` inutile envoyé à Vision | Vision répond `NO_FIGURE` → marqueur supprimé proprement (Phase 2.5g) |
