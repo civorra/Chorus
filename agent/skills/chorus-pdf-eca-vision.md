@@ -302,12 +302,20 @@ from pathlib import Path
 manifest = json.loads((Path(SANDBOX) / "corpus" / "img" / SLUG / "manifest.json").read_text())
 md_text  = (Path(SANDBOX) / "corpus" / f"{SLUG}-eca-vision.md").read_text()
 
+# Format marqueur Phase 1 : [FIGURE_ECA: corpus/img/<slug>/page_NN.png | page N]
 markers = re.findall(
-    r'\[FIGURE_ECA: (corpus/img/[^\|]+)\| page (\d+) \| bbox ([^\]]+)\]',
+    r'\[FIGURE_ECA: (corpus/img/[^\|]+\|[^\]]+)\]',
     md_text
 )
-# markers = [("corpus/img/<slug>/page-003.png", "3", "50,100,500,700"), ...]
-print(f"{len(markers)} marqueurs FIGURE_ECA à traiter")
+# Normaliser : [(img_path, page_num), ...]
+parsed = []
+for m in markers:
+    parts = [p.strip() for p in m.split("|")]
+    img_path = parts[0]                        # "corpus/img/<slug>/page_NN.png"
+    page_num = int(parts[1].replace("page","")) # "page 16" → 16
+    parsed.append((img_path, page_num))
+
+print(f"{len(parsed)} marqueurs FIGURE_ECA à traiter")
 ```
 
 ### 2.2 Démarrer le serveur HTTP éphémère
@@ -358,9 +366,9 @@ T02 — page-007.png (page 7)  → pending
 Pour chaque marqueur (en ordre, blocs de 5) :
 
 ```
-# a. Lire les dimensions du CROP depuis le manifest
-img_name = Path(img_path).name          # ex: "fig_003_p016.png"
-W = manifest[img_name]["width"]         # dimensions du crop (pas de la page entière)
+# a. Lire les dimensions de la page depuis le manifest
+img_name = Path(img_path).name          # ex: "page_016.png"
+W = manifest[img_name]["width"]
 H = manifest[img_name]["height"]
 
 # b. Redimensionner le viewport aux dimensions exactes de CETTE page
@@ -379,42 +387,60 @@ playwright__browser_evaluate(
 )
 # Si False → log WARNING, conserver le marqueur original, marquer tâche ⚠️, passer au suivant
 
-# f. Screenshot → Claude Vision analyse
+# f. Screenshot → Claude Vision analyse avec prompt ciblé graphiques
 playwright__browser_take_screenshot()
 
-# g. Générer la description structurée (voir format ci-dessous)
+→ Prompt Vision obligatoire (à formuler explicitement dans le message à Claude) :
 
-# h. Remplacer le marqueur dans le .md
-#    [FIGURE_ECA: ...] → [FIGURE N — <titre>]\n<description>\n[END FIGURE N]
+  "Cette image est une page d'une norme technique. Le texte de la page a déjà été extrait
+   séparément — ne pas le retranscrire.
+   Identifie et décris UNIQUEMENT les éléments graphiques présents :
+   diagrammes cotés, schémas annotés, organigrammes, figures techniques, tableaux dessinés.
+   Si la page ne contient AUCUN élément graphique (texte seul, liste, prose), réponds
+   uniquement : NO_FIGURE"
+
+# g. Si réponse = "NO_FIGURE" (ou variante : "no figure", "NO FIGURE", vide < 5 mots)
+#    → supprimer le marqueur du .md (pas de remplacement)
+#    → marquer tâche SKIP dans eca__task
+#    → logger : "[eca-vision] p<N> → NO_FIGURE (page texte détectée a posteriori)"
+
+# h. Sinon → générer la description structurée (voir format ci-dessous)
+#    → remplacer le marqueur dans le .md :
+#       [FIGURE_ECA: ...] → [FIGURE N — <titre>]\n<description>\n[END FIGURE N]
 
 # i. Marquer tâche DONE dans eca__task
 ```
 
 ### 2.6 Format de sortie — description visuelle
 
-Remplacer chaque marqueur par un bloc structuré :
+**Cas 1 — Réponse `NO_FIGURE`** (page texte, aucun graphique) :
+→ Supprimer le marqueur `[FIGURE_ECA:]` du `.md` sans le remplacer.
+→ Logger `[eca-vision] p<N> → NO_FIGURE supprimé`.
+
+**Cas 2 — Graphique détecté** :
+Remplacer le marqueur par un bloc structuré :
 
 ```markdown
 [FIGURE <N> — <titre inféré depuis le contenu visuel>]
-<Description structurée de l'image — éléments, labels, valeurs, relations>
+<Description structurée — éléments graphiques UNIQUEMENT, pas de retranscription du texte déjà présent>
 
-Si tableau présent :
+Si tableau dessiné (non extrait par pdfplumber) :
 | Col 1 | Col 2 | ... |
 |---|---|---|
 | val | val | ... |
 
-Si diagramme de flux / schéma coté :
-- Décrire chaque nœud et ses connexions
+Si diagramme coté / schéma annoté :
+- Décrire chaque élément graphique et ses relations
 - Lister les identifiants alphanumériques (H, W₁, t₁, etc.)
-- Reproduire les contraintes numériques annotées
+- Reproduire les contraintes numériques annotées sur le schéma
 
 IDENTIFIERS: ["<id1>", "<id2>", ...]
 [END FIGURE <N>]
 ```
 
-> ⚠️ **Si la description Vision est vide ou < 5 mots** (image illisible, trop petite,
-> hors-page) : NE PAS supprimer le marqueur. Remplacer par :
-> `[FIGURE: description non disponible — vérification manuelle requise | <chemin PNG>]`
+**Cas 3 — Description vide ou < 5 mots** (image illisible, erreur rendu) :
+→ NE PAS supprimer le marqueur. Remplacer par :
+`[FIGURE: description non disponible — vérification manuelle requise | <chemin PNG>]`
 
 ### 2.7 Arrêter le serveur HTTP et nettoyer
 
@@ -444,7 +470,9 @@ grep -c '\[FIGURE_ECA:' "$SANDBOX/corpus/<slug>-eca-vision.md" || echo "0"
 
 ```
 [chorus-pdf eca-vision] ✅ Phase 2 terminée
-  Figures analysées   : N/N
+  Pages analysées     : N (marqueurs traités)
+  Figures décrites    : N (réponse ≠ NO_FIGURE)
+  NO_FIGURE (exclus)  : N (pages texte détectées a posteriori)
   Marqueurs résiduels : 0  (ou N ⚠️)
   Sortie              : corpus/<slug>-eca-vision.md
   Images conservées   : corpus/img/<slug>/ (NNN PNG)
