@@ -42,7 +42,7 @@ capability:
 
 ```
 No flag provided
-  → Phase 0.0 auto-detects ANTHROPIC_API_KEY and probes Claude
+  → Phase 0.0 auto-detects visual content and activates --eca-vision (priority, no API key needed)
   → if key valid   : --auto activated automatically  ← DEFAULT
   → if key absent or invalid : text mode (fallback)
 
@@ -50,7 +50,8 @@ API key available, document has mixed pages (text + embedded figures)
   → (default — auto activated automatically)
 
 API key available, document requires maximum fidelity on figures (precise crop per LTFigure)
-  → --hybrid   ← higher quality on figure-dense normative standards (DTU, EC5, NF EN…)
+  → --eca-vision ← auto-sélectionné par défaut sur contenu vectoriel/figures (ENG-107)
+  → --hybrid    ← explicite uniquement (qualité max, requiert ANTHROPIC_API_KEY)
 
 API key available, document is mostly diagrams or scanned
   → --images
@@ -102,82 +103,14 @@ No API key available
 
 ## Phase 0.0 — Auto-detect mode (no explicit flag)
 
-This phase runs **only when neither `--auto`, `--hybrid` nor `--images` was provided**.
-Its goal: activate `--hybrid` automatically if Claude is available.
+This phase runs **only when neither `--auto`, `--hybrid`, `--images` nor `--eca-vision` was provided**.
+Its goal: activate `--eca-vision` automatically when visual content is detected (priority over
+`--hybrid` — no `ANTHROPIC_API_KEY` required). `--hybrid` is never auto-selected; pass it
+explicitly when needed.
 
-### 0.0.1 Check API key presence
+### 0.0.1 PDF profiling
 
-> ⛔ **ECA must run the shell command below** (`eca__shell_command`) — do NOT infer key
-> availability from the conversation context or environment. `ANTHROPIC_API_KEY` is never
-> set globally (see AGENTS.md); the key lives in a file or Docker secret.
-
-```bash
-_k=$(printenv ANTHROPIC_API_KEY 2>/dev/null); \
-[ -z "$_k" ] && [ -f /run/secrets/anthropic_api_key ] && _k=$(cat /run/secrets/anthropic_api_key 2>/dev/null); \
-[ -z "$_k" ] && [ -f "$HOME/.config/anthropic/api_key" ] && _k=$(cat "$HOME/.config/anthropic/api_key" 2>/dev/null); \
-[ -n "$_k" ] && echo "KEY_FOUND" || echo "NO_KEY"
-```
-
-- Output `KEY_FOUND` → proceed to 0.0.2 (probe) then 0.0.3 (profile).
-- Output `NO_KEY`    → `mode = "text"`, log `[chorus-pdf] No ANTHROPIC_API_KEY — text mode.`, skip to Phase 0.1.
-
-If a key is present → proceed to 0.0.2.
-
-### 0.0.2 Probe Claude availability
-
-Send a minimal request to verify the key is valid and the API reachable.
-Use `claude-haiku-4-5` (cheapest model, ~1 token, <1s, cost negligible).
-
-```python
-def probe_claude(api_key):
-    """Probe Claude availability with a minimal 1-token request.
-    Returns True  if the key is valid and the API is reachable.
-    Returns False if the key is invalid (401/403) or network unreachable.
-    Returns True  on rate-limit (429/529) — key is valid, just throttled.
-    """
-    import json, urllib.request, urllib.error
-
-    payload = {
-        "model": "claude-haiku-4-5",
-        "max_tokens": 1,
-        "messages": [{"role": "user", "content": "ping"}]
-    }
-    headers = {
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json"
-    }
-    try:
-        req = urllib.request.Request(
-            "https://api.anthropic.com/v1/messages",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST"
-        )
-        urllib.request.urlopen(req, timeout=10)
-        return True
-    except urllib.error.HTTPError as e:
-        if e.code in (429, 529):
-            return True   # throttled but key is valid
-        return False      # 401 Unauthorized / 403 Forbidden
-    except Exception:
-        return False      # network error, timeout
-```
-
-### 0.0.3 Decision table + profile-based mode selection (ENG-100)
-
-**Step 1 — API key / probe decision:**
-
-| `ANTHROPIC_API_KEY` | Probe result | Action |
-|---|---|---|
-| absent | — | mode = `text` · print `No ANTHROPIC_API_KEY — text mode.` · skip profile |
-| present | ✅ valid or ⚠️ throttled | proceed to Step 2 (profile) |
-| present | ❌ invalid (401/403) | mode = `text` · print `key is invalid — falling back to text mode.` · skip profile |
-| present | ❌ unreachable | mode = `text` · print `Claude unreachable — falling back to text mode.` · skip profile |
-
-**Step 2 — PDF profile-based mode selection (only when API key is valid):**
-
-Run `profile_pdf(PDF_PATH)` (the same pdfminer scan as Phase 0.5 — 0 API calls, < 3 s):
+Run `profile_pdf(PDF_PATH)` (pdfminer scan — 0 API calls, < 3 s):
 
 ```python
 def profile_pdf(pdf_path):
@@ -197,16 +130,18 @@ def profile_pdf(pdf_path):
     return dict(n=n, rast=pr/n, vec=pv/n, fig=pf/n, txt=pt/n) if n else {}
 ```
 
+### 0.0.2 Decision table — profile-based mode selection (ENG-100, updated ENG-107)
+
 Apply the **6-condition heuristic** (priority order):
 
 | Condition | Mode sélectionné | Raison |
 |---|---|---|
 | `rast > 0.30` | `--images` | Scan PDF — aucune couche texte |
 | `rast > 0.10` | `--auto` | Mix scan + texte — auto classe page par page |
-| `vec > 0.20` AND `fig > 0.10` | `--hybrid` | Tableaux vectoriels + figures |
-| `vec > 0.20` | `--hybrid` | Tableaux vectoriels sans figures |
+| `vec > 0.20` AND `fig > 0.10` | `--eca-vision` | Tableaux vectoriels + figures (ECA Playwright, sans API key) |
+| `vec > 0.20` | `--eca-vision` | Tableaux vectoriels sans figures (ECA Playwright, sans API key) |
 | `fig > 0.20` | `--auto` | Nombreuses figures — vision pleine page |
-| sinon | `--hybrid` | Défaut conservateur (pdfminer + vision ciblée) |
+| sinon | `--eca-vision` | Défaut conservateur (pdfminer + ECA Playwright) |
 
 Log the selected mode **before** proceeding:
 ```
@@ -222,7 +157,10 @@ Then activate the selected mode exactly as if the user had passed the correspond
 > Phase 0.0 is only entered when the user provides **no mode flag**.
 
 > ℹ️ **Fallback si profile_pdf() échoue** (pdfminer non installé, PDF corrompu…) :
-> `mode = '--hybrid'` (défaut conservateur) + log `Phase 0.0 — profiling failed: <err>`.
+> `mode = '--eca-vision'` (défaut conservateur) + log `Phase 0.0 — profiling failed: <err>`.
+
+> ℹ️ **`--hybrid` désactivé de l'auto-sélection (ENG-107)** : `--hybrid` requiert `ANTHROPIC_API_KEY`
+> et n'est jamais auto-sélectionné. Passer `--hybrid` explicitement si nécessaire.
 
 ## Phase 0 — Resolve inputs
 
@@ -1796,7 +1734,7 @@ kept for traceability.
 Typical workflow:
 
 ```
-# No flag — hybrid activated automatically if API key present (DEFAULT)
+# No flag — --eca-vision activated automatically (DEFAULT, ENG-107 — no API key needed)
 chorus-pdf  <sandbox> corpus/002-uk-approved-doc-a-2013.pdf
 → corpus/003-uk-approved-doc-a-2013-vision.md   (hybrid mode)
 
