@@ -1,0 +1,510 @@
+# Sub-skill — chorus-pdf-eca-vision (ENG-106)
+
+> Chargé par `chorus-pdf.md` Phase 2 quand `--eca-vision` est détecté.
+> Prerequisite: `chorus-pdf.md` (core) already loaded — sandbox path, PDF path, slug resolved.
+> Ne pas charger `call_claude_with_retry()` ni `claude-python` — ce mode utilise la session ECA.
+
+## Vue d'ensemble
+
+Mode `--eca-vision` : extraction des pages PDF en PNG via `pdftoppm` (Phase 1 — zéro API call),
+puis analyse visuelle via la session ECA active (Playwright MCP + Claude Vision, Phase 2).
+
+**Contraintes :**
+- ⛔ Images déposées dans `corpus/img/<slug>/` — jamais dans `$HOME` ni le workspace root.
+- ⛔ Dimensions de page lues dynamiquement depuis chaque PNG (header PNG via `struct`) — jamais codées en dur.
+- ⛔ Serveur HTTP éphémère arrêté immédiatement après Phase 2.
+- ⛔ Blocs de **5 images maximum** par tour ECA — `eca__task` obligatoire pour tracker.
+- ⛔ `--eca-vision` est toujours **explicite** — jamais auto-détecté par Phase 0.0.
+
+Sortie : `corpus/<slug>-eca-vision.md`
+
+---
+
+## Phase 0.1 — Gate playwright-mcp
+
+> ⛔ HARD STOP si le service playwright-mcp est inaccessible — Phase 1 ne démarre pas.
+
+```bash
+# Depuis le container Docker (réseau interne) :
+curl -s --max-time 5 \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"chorus-pdf-gate","version":"1.0"}}}' \
+  http://playwright-mcp:3004/mcp 2>/dev/null | grep -q "serverInfo" && echo "MCP_OK" || echo "MCP_FAIL"
+
+# Fallback hôte (hors Docker) :
+curl -s --max-time 5 \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"chorus-pdf-gate","version":"1.0"}}}' \
+  http://localhost:3004/mcp 2>/dev/null | grep -q "serverInfo" && echo "MCP_OK" || echo "MCP_FAIL"
+```
+
+- `MCP_OK` → continuer vers Phase 0.2.
+- `MCP_FAIL` → ⛔ HARD STOP :
+  ```
+  [chorus-pdf] --eca-vision requiert le service playwright-mcp (WEB-067).
+  Vérifier : docker compose up -d playwright-mcp
+  Ou utiliser --hybrid / --auto avec ANTHROPIC_API_KEY.
+  ```
+
+---
+
+## Phase 0.2 — Vérification capacité vision du modèle actif
+
+| Famille modèle détectée | Vision | Action |
+|---|---|---|
+| `claude` (toute version ≥ 3) | ✅ | continuer |
+| `gpt-4o` | ✅ | continuer |
+| modèle inconnu / non listé | ⚠️ | test préalable (ci-dessous) |
+| modèle texte-only connu | ❌ | WARN + proposer fallback |
+
+**Test préalable si modèle inconnu :**
+```
+playwright__browser_navigate("data:text/html,<h1 style='color:red'>vision-test-ENG106</h1>")
+playwright__browser_take_screenshot()
+→ demander à Claude de décrire ce qu'il voit
+→ si réponse contient "rouge" ou "red" ou "h1" → vision_ok = True
+→ sinon → WARN "Vision indisponible pour ce modèle"
+   proposer : continuer (risque) | basculer --text | utiliser ANTHROPIC_API_KEY
+```
+
+---
+
+## Phase 1 — Extraction Python (zéro appel API)
+
+> **Principe : mode `--hybrid` + classification densité texte pour ECA vision.**
+> - Texte : `pdfminer` (toutes les pages — y compris depuis les Form XObjects)
+> - Tableaux vectoriels : `pdfplumber` (pipe tables — comme `--hybrid`)
+> - Détection visuelle : **densité de texte** (nb `LTTextBox` par page), pas `LTFigure`
+>   - Pages **denses** (> `TEXT_DENSITY_THRESHOLD` LTTextBox) → texte seul
+>   - Pages **légères** (≤ seuil) → rasterisation pleine page → `[FIGURE_ECA:]`
+> - ⛔ `LTFigure` bbox inutilisable sur les PDFs à Form XObjects (ratio=1.00 sur chaque page)
+>   — ce pattern est détecté et ignoré automatiquement
+
+### 1.1 Générer le script d'extraction
+
+Créer `$SANDBOX/agent/extract-pdf-<slug>-eca-vision.py` avec le contenu suivant.
+
+> Le script produit :
+> - `corpus/img/<slug>/page_NNN.png` — rasterisation pleine page **uniquement** pour les pages à faible densité texte
+> - `corpus/img/<slug>/manifest.json` — dimensions + métadonnées des pages rasterisées
+> - `corpus/<slug>-eca-vision.md` — texte pdfminer + tableaux pdfplumber + marqueurs `[FIGURE_ECA:]`
+
+```python
+#!/usr/bin/env python3
+"""chorus-pdf --eca-vision : Phase 1 — hybrid text/tables + classification densité texte."""
+import json, re, struct, subprocess, sys
+from pathlib import Path
+
+# ── Configuration ────────────────────────────────────────────────────────────
+PDF_PATH  = "PLACEHOLDER_PDF_PATH"
+SANDBOX   = "PLACEHOLDER_SANDBOX"
+SLUG      = "PLACEHOLDER_SLUG"
+DPI       = 150
+
+# Seuil de densité texte : pages avec PLUS de N LTTextBox → texte seul (pas de vision)
+# Calibré sur PDFs UK Building Regs (TOC ~126, prose dense ~50-100, diagrammes 5-45)
+# Ajuster si nécessaire selon le corpus.
+TEXT_DENSITY_THRESHOLD = 50
+
+IMG_DIR  = Path(SANDBOX) / "corpus" / "img" / SLUG
+OUT_MD   = Path(SANDBOX) / "corpus" / f"{SLUG}-eca-vision.md"
+MANIFEST = IMG_DIR / "manifest.json"
+
+IMG_DIR.mkdir(parents=True, exist_ok=True)
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+def png_dimensions(path):
+    """Lire W×H depuis le header PNG (struct, sans dépendance externe)."""
+    with open(path, "rb") as f:
+        f.read(16)
+        w = struct.unpack(">I", f.read(4))[0]
+        h = struct.unpack(">I", f.read(4))[0]
+    return w, h
+
+def rasterize_page(pdf_path, page_num, dpi, out_path):
+    """Rasteriser une seule page via pdftoppm → out_path (PNG)."""
+    tmp_prefix = str(out_path.parent / "_tmp_ppm")
+    result = subprocess.run(
+        ["pdftoppm", "-r", str(dpi), "-f", str(page_num), "-l", str(page_num),
+         "-png", pdf_path, tmp_prefix],
+        capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"pdftoppm page {page_num}: {result.stderr}")
+    # pdftoppm produit _tmp_ppm-NNN.png
+    matches = sorted(Path(tmp_prefix).parent.glob("_tmp_ppm-*.png"))
+    if not matches:
+        return False
+    matches[-1].rename(out_path)   # renommer proprement
+    return True
+
+# ── Phase 1a : scan pdfminer — classifier chaque page ────────────────────────
+print("[chorus-pdf eca-vision] Phase 1a — scan pdfminer (text density classification)")
+from pdfminer.high_level import extract_pages
+from pdfminer.layout import LAParams, LTFigure, LTTextBox
+import pdfplumber
+
+laparams   = LAParams()
+pages_data = []
+
+for page_num, page_layout in enumerate(extract_pages(PDF_PATH, laparams=laparams), 1):
+    texts = []
+    for element in page_layout:
+        if isinstance(element, LTTextBox):
+            t = element.get_text().strip()
+            if t:
+                texts.append((element.bbox[1], t))   # (y0, text) tri vertical
+    texts.sort(key=lambda x: -x[0])
+
+    # Détecter les LTFigure page-entière (Form XObject — ratio > 0.9)
+    page_area = page_layout.width * page_layout.height
+    has_fullpage_xobj = any(
+        isinstance(e, LTFigure) and
+        (e.bbox[2]-e.bbox[0]) * (e.bbox[3]-e.bbox[1]) / page_area > 0.9
+        for e in page_layout
+    )
+
+    n_texts = len(texts)
+    # Classification : dense = texte seul / léger = vision requise
+    needs_vision = (n_texts <= TEXT_DENSITY_THRESHOLD)
+
+    pages_data.append({
+        "page_num":       page_num,
+        "height_pt":      page_layout.height,
+        "width_pt":       page_layout.width,
+        "texts":          [t for _, t in texts],
+        "n_texts":        n_texts,
+        "has_xobj":       has_fullpage_xobj,
+        "needs_vision":   needs_vision,
+    })
+
+total_pages   = len(pages_data)
+vision_pages  = [p for p in pages_data if p["needs_vision"]]
+print(f"  {total_pages} pages total · {len(vision_pages)} pages → vision "
+      f"· {total_pages - len(vision_pages)} pages → texte seul "
+      f"(seuil TEXT_DENSITY_THRESHOLD={TEXT_DENSITY_THRESHOLD})")
+for p in vision_pages:
+    print(f"  p{p['page_num']:03d} texts={p['n_texts']:3d} xobj={p['has_xobj']}")
+
+# ── Phase 1b : rasterisation — pages nécessitant la vision uniquement ─────────
+print("[chorus-pdf eca-vision] Phase 1b — rasterisation pages vision")
+manifest = {}
+pad      = len(str(total_pages))
+
+for pdata in vision_pages:
+    pnum     = pdata["page_num"]
+    img_name = f"page_{str(pnum).zfill(pad)}.png"
+    img_path = IMG_DIR / img_name
+
+    if img_path.exists():
+        print(f"  p{pnum:03d} → {img_name} (déjà présent, skip)")
+    else:
+        ok = rasterize_page(PDF_PATH, pnum, DPI, img_path)
+        if not ok:
+            print(f"  ⚠️  p{pnum:03d} — rasterisation échouée, page ignorée")
+            continue
+
+    w, h = png_dimensions(img_path)
+    manifest[img_name] = {"page": pnum, "width": w, "height": h}
+    print(f"  p{pnum:03d} → {img_name} ({w}×{h})")
+
+MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+print(f"[chorus-pdf eca-vision] manifest → {MANIFEST} ({len(manifest)} pages rasterisées)")
+
+# ── Phase 1c : extraction texte + tableaux + insertion marqueurs ─────────────
+print("[chorus-pdf eca-vision] Phase 1c — extraction texte + pdfplumber tables")
+
+vision_set = {meta["page"] for meta in manifest.values()}
+md_lines   = []
+
+with pdfplumber.open(PDF_PATH) as pdf_doc:
+    for pdata in pages_data:
+        pnum = pdata["page_num"]
+        md_lines.append(f"\n=== PAGE {pnum} ===\n")
+
+        # Tableaux pdfplumber (toutes les pages — vectoriels)
+        plumber_page = pdf_doc.pages[pnum - 1]
+        tables       = plumber_page.extract_tables()
+        table_texts  = set()
+        for table in tables:
+            if not table:
+                continue
+            rows = []
+            for row in table:
+                cells = [str(c).strip() if c else "" for c in row]
+                rows.append("| " + " | ".join(cells) + " |")
+            if rows:
+                sep = "| " + " | ".join(["---"] * len(table[0])) + " |"
+                rows.insert(1, sep)
+                md_lines.append("\n".join(rows) + "\n\n")
+                for row in table:
+                    for cell in row:
+                        if cell:
+                            table_texts.add(str(cell).strip())
+
+        # Texte pdfminer (hors cellules tableau)
+        for text in pdata["texts"]:
+            if text not in table_texts:
+                md_lines.append(text + "\n")
+
+        # Marqueur [FIGURE_ECA:] si page rasterisée
+        if pnum in vision_set:
+            img_name = f"page_{str(pnum).zfill(pad)}.png"
+            md_lines.append(
+                f"[FIGURE_ECA: corpus/img/{SLUG}/{img_name} | page {pnum}]\n"
+            )
+
+        md_lines.append(f"=== END PAGE {pnum} ===\n")
+
+OUT_MD.write_text("".join(md_lines), encoding="utf-8")
+marker_count = sum(1 for l in md_lines if "[FIGURE_ECA:" in l)
+print(f"[chorus-pdf eca-vision] → {OUT_MD}")
+print(f"[chorus-pdf eca-vision] Phase 1 terminée : {total_pages} pages · "
+      f"{marker_count} marqueurs FIGURE_ECA · {len(manifest)} pages rasterisées")
+```
+
+### 1.2 Dépendances requises
+
+| Package | Rôle | Disponible dans le container |
+|---|---|---|
+| `pdfminer.six` | Texte + détection `LTFigure` | ✅ |
+| `pdfplumber` | Tableaux vectoriels (pipe tables) | ✅ |
+| `Pillow` (`PIL`) | Crop des figures | ✅ (vérifier : `python3 -c "from PIL import Image"`) |
+| `pdftoppm` | Rasterisation pages avec figures | ✅ |
+
+### 1.3 Exécuter le script Phase 1
+
+```bash
+python3 "$SANDBOX/agent/extract-pdf-<slug>-eca-vision.py"
+```
+
+> ⚠️ **Ne pas utiliser `claude-python`** — ce script n'appelle aucune API Anthropic.
+
+Vérifier après exécution :
+- `corpus/img/<slug>/manifest.json` : uniquement des **crops** de figures (pas de pages entières).
+- `corpus/<slug>-eca-vision.md` : texte + tableaux pipe + marqueurs `[FIGURE_ECA:]`.
+- Nombre de PNG dans `corpus/img/<slug>/` = nombre de `LTFigure` détectées (≪ nombre de pages).
+
+---
+
+## Phase 2 — Analyse ECA (session courante — vision forfait)
+
+> La session ECA reprend la main. Chaque marqueur `[FIGURE_ECA:]` est remplacé
+> par une description visuelle générée par Claude Vision via Playwright MCP.
+
+### 2.1 Lire le manifest et recenser les marqueurs
+
+```python
+import json, re
+from pathlib import Path
+
+manifest = json.loads((Path(SANDBOX) / "corpus" / "img" / SLUG / "manifest.json").read_text())
+md_text  = (Path(SANDBOX) / "corpus" / f"{SLUG}-eca-vision.md").read_text()
+
+# Format marqueur Phase 1 : [FIGURE_ECA: corpus/img/<slug>/page_NN.png | page N]
+markers = re.findall(
+    r'\[FIGURE_ECA: (corpus/img/[^\|]+\|[^\]]+)\]',
+    md_text
+)
+# Normaliser : [(img_path, page_num), ...]
+parsed = []
+for m in markers:
+    parts = [p.strip() for p in m.split("|")]
+    img_path = parts[0]                        # "corpus/img/<slug>/page_NN.png"
+    page_num = int(parts[1].replace("page","")) # "page 16" → 16
+    parsed.append((img_path, page_num))
+
+print(f"{len(parsed)} marqueurs FIGURE_ECA à traiter")
+```
+
+### 2.2 Démarrer le serveur HTTP éphémère
+
+```bash
+# Trouver un port libre
+PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('',0)); print(s.getsockname()[1]); s.close()")
+
+# Démarrer le serveur depuis corpus/img/<slug>/
+python3 -m http.server $PORT --directory "$SANDBOX/corpus/img/$SLUG/" &
+IMG_SERVER_PID=$!
+echo "[chorus-pdf eca-vision] serveur HTTP PID=$IMG_SERVER_PID port=$PORT"
+sleep 1  # attendre que le serveur soit prêt
+```
+
+### 2.3 Créer la page HTML wrapper
+
+Écrire `corpus/img/<slug>/view.html` :
+
+```html
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { width:100%; height:100%; background:#fff; }
+img#p { display:block; width:100%; height:auto; }
+</style>
+</head>
+<body><img id="p" src="" alt=""></body>
+</html>
+```
+
+### 2.4 Planifier avec eca__task (obligatoire)
+
+Créer un plan `eca__task` avec **une tâche par marqueur** :
+```
+T01 — page-003.png (page 3)  → pending
+T02 — page-007.png (page 7)  → pending
+...
+```
+
+### 2.5 Traiter par blocs de 5 marqueurs maximum
+
+> ⛔ **Maximum 5 images par tour ECA** — évite l'explosion de contexte LLM.
+
+Pour chaque marqueur (en ordre, blocs de 5) :
+
+```
+# a. Lire les dimensions de la page depuis le manifest
+img_name = Path(img_path).name          # ex: "page_016.png"
+W = manifest[img_name]["width"]
+H = manifest[img_name]["height"]
+
+# b. Redimensionner le viewport aux dimensions exactes de l'image (headless — pas de contrainte écran)
+playwright__browser_resize(W, H)
+
+# c. Mettre à jour view.html : src = img_name
+#    (eca__edit_file sur corpus/img/<slug>/view.html — remplacer src="")
+
+# d. Naviguer vers le wrapper
+playwright__browser_navigate("http://localhost:<PORT>/view.html")
+playwright__browser_wait_for(2)
+
+# e. Vérifier le rendu (guard)
+playwright__browser_evaluate(
+  "() => { const i=document.querySelector('#p'); return i && i.complete && i.naturalWidth > 0; }"
+)
+# Si False → log WARNING, conserver le marqueur original, marquer tâche ⚠️, passer au suivant
+
+# f. Screenshot pleine page → Claude Vision analyse avec prompt ciblé graphiques
+# ⛔ OBLIGATION : appeler playwright__browser_take_screenshot avec fullPage=true
+#    (paramètre OBLIGATOIRE — ne pas omettre même si la fenêtre semble complète).
+#    Sans fullPage=true, la capture est tronquée en mode headed si H > résolution écran.
+#
+# Appel EXACT à effectuer (aucune variation acceptée) :
+playwright__browser_take_screenshot(fullPage=true, filename="eca-vision-current.png")
+
+→ Prompt Vision obligatoire (à formuler explicitement dans le message à Claude) :
+
+  "Cette image est une page d'une norme technique. Le texte de la page a déjà été extrait
+   séparément — ne pas le retranscrire.
+   Identifie et décris UNIQUEMENT les éléments graphiques présents :
+   diagrammes cotés, schémas annotés, organigrammes, figures techniques, tableaux dessinés.
+   Si la page ne contient AUCUN élément graphique (texte seul, liste, prose), réponds
+   uniquement : NO_FIGURE"
+
+# g. Si réponse = "NO_FIGURE" (ou variante : "no figure", "NO FIGURE", vide < 5 mots)
+#    → supprimer le marqueur du .md (pas de remplacement)
+#    → marquer tâche SKIP dans eca__task
+#    → logger : "[eca-vision] p<N> → NO_FIGURE (page texte détectée a posteriori)"
+
+# h. Sinon → générer la description structurée (voir format ci-dessous)
+#    → remplacer le marqueur dans le .md :
+#       [FIGURE_ECA: ...] → [FIGURE N — <titre>]\n<description>\n[END FIGURE N]
+
+# i. Marquer tâche DONE dans eca__task
+```
+
+### 2.6 Format de sortie — description visuelle
+
+**Cas 1 — Réponse `NO_FIGURE`** (page texte, aucun graphique) :
+→ Supprimer le marqueur `[FIGURE_ECA:]` du `.md` sans le remplacer.
+→ Logger `[eca-vision] p<N> → NO_FIGURE supprimé`.
+
+**Cas 2 — Graphique détecté** :
+Remplacer le marqueur par un bloc structuré :
+
+```markdown
+[FIGURE <N> — <titre inféré depuis le contenu visuel>]
+<Description structurée — éléments graphiques UNIQUEMENT, pas de retranscription du texte déjà présent>
+
+Si tableau dessiné (non extrait par pdfplumber) :
+| Col 1 | Col 2 | ... |
+|---|---|---|
+| val | val | ... |
+
+Si diagramme coté / schéma annoté :
+- Décrire chaque élément graphique et ses relations
+- Lister les identifiants alphanumériques (H, W₁, t₁, etc.)
+- Reproduire les contraintes numériques annotées sur le schéma
+
+IDENTIFIERS: ["<id1>", "<id2>", ...]
+[END FIGURE <N>]
+```
+
+**Cas 3 — Description vide ou < 5 mots** (image illisible, erreur rendu) :
+→ NE PAS supprimer le marqueur. Remplacer par :
+`[FIGURE: description non disponible — vérification manuelle requise | <chemin PNG>]`
+
+### 2.7 Arrêter le serveur HTTP et nettoyer
+
+```bash
+kill $IMG_SERVER_PID
+echo "[chorus-pdf eca-vision] serveur HTTP arrêté"
+```
+
+> Les PNGs dans `corpus/img/<slug>/` sont conservés (utiles pour re-runs partiels
+> et pour `chorus-markdown` validation). Le script `extract-pdf-<slug>-eca-vision.py`
+> peut être supprimé.
+
+---
+
+## Phase 3 — Validation et rapport
+
+### 3.1 Vérifier l'absence de marqueurs résiduels
+
+```bash
+grep -c '\[FIGURE_ECA:' "$SANDBOX/corpus/<slug>-eca-vision.md" || echo "0"
+```
+
+- `0` → ✅ tous les marqueurs remplacés.
+- `> 0` → ⚠️ marqueurs résiduels (échec vision partiel) — signaler le nombre et les pages concernées.
+
+### 3.2 Log de synthèse
+
+```
+[chorus-pdf eca-vision] ✅ Phase 2 terminée
+  Pages analysées     : N (marqueurs traités)
+  Figures décrites    : N (réponse ≠ NO_FIGURE)
+  NO_FIGURE (exclus)  : N (pages texte détectées a posteriori)
+  Marqueurs résiduels : 0  (ou N ⚠️)
+  Sortie              : corpus/<slug>-eca-vision.md
+  Images conservées   : corpus/img/<slug>/ (NNN PNG)
+```
+
+### 3.3 Enchaîner chorus-markdown (optionnel mais recommandé)
+
+```
+chorus-markdown <sandbox> corpus/sources/<pdf-file> corpus/<slug>-eca-vision.md --report
+```
+
+---
+
+## Contraintes et pitfalls
+
+| Pitfall | Symptôme | Fix |
+|---|---|---|
+| `file://` bloqué dans Playwright | `Error: Access to "file:" protocol is blocked` | Toujours servir via HTTP (Phase 2.2) |
+| Dimensions codées en dur | Mauvais viewport (crop ≠ page entière, format variable) | Lire dimensions du **crop** depuis manifest (Phase 2.5a) |
+| Images dans `$HOME` ou workspace root | Pollution des répertoires utilisateur | Toujours `corpus/img/<slug>/` (Phase 1.1) |
+| Port HTTP déjà utilisé | `OSError: [Errno 98] Address already in use` | Détecter port libre via `socket.bind(('',0))` (Phase 2.2) |
+| Bloc > 5 images par tour | Explosion contexte LLM, timeout | ⛔ Max 5 par bloc, `eca__task` obligatoire (Phase 2.5) |
+| `img.complete = False` au screenshot | Image non chargée → description vide | Guard `playwright__browser_evaluate` + `wait_for(2)` (Phase 2.5e) |
+| PDF sans figures (texte pur) | 0 marqueurs `[FIGURE_ECA:]` | Normal — sortie = texte pdfminer uniquement, naming `-eca-vision.md` conservé |
+| `LTFigure` bbox = page entière | PDF à Form XObjects → `LTFigure` ratio=1.00 sur chaque page → inutilisable | ⛔ Ne pas utiliser `LTFigure` bbox pour la détection — utiliser la densité `LTTextBox` (Phase 1a) |
+| `TEXT_DENSITY_THRESHOLD` trop bas | Pages mixtes (texte + diagramme) exclues de la vision | Ajuster le seuil — défaut 50 convient aux normes techniques ; hausser pour corpora très denses |
+| `pdftoppm` sur **toutes** les pages | Comportement `--images` (toutes pages en PNG) | ⛔ `pdftoppm` uniquement sur `vision_pages` (n_texts ≤ seuil) — Phase 1b |
+| Playwright en mode headed | Fenêtre tronquée si H > résolution écran physique | Forcer `--headless` dans `~/.config/eca/config.json` → contrainte écran supprimée |
+| Vision retranscrit le texte de la page | Contenu redondant avec pdfminer | ⛔ Prompt Phase 2.5f obligatoire : "ne pas retranscrire le texte, graphiques uniquement" |
+| Page texte passe le seuil densité | Marqueur `[FIGURE_ECA:]` inutile envoyé à Vision | Vision répond `NO_FIGURE` → marqueur supprimé proprement (Phase 2.5g) |
