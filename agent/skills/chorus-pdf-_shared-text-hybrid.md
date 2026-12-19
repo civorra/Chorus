@@ -389,4 +389,66 @@ def analyse_pages(pdf_path):
         }
     return result
 
+---
+
+## Usage as shared module (ENG-109)
+
+Les trois fonctions ci-dessus sont injectées **verbatim** dans les scripts générés par
+`--hybrid` ET `--eca-vision`. Cette section documente leur interface d'appel publique.
+
+### `analyse_pages(pdf_path) → dict`
+
+Retourne `{page_num: page_data}` pour chaque page du PDF.
+
+| Champ | Type | Description |
+|---|---|---|
+| `texts` | `list[tuple]` | `[(text_str, y_center, x0, x1), ...]` trié haut→bas |
+| `figures` | `list[tuple]` | `[(x0, y0, x1, y1), ...]` — bboxes `LTFigure` (Pillow crop) |
+| `height` | `float` | Hauteur de page en points PDF |
+| `has_table` | `bool` | Tableau vectoriel détecté (H-lines + V-lines) |
+| `borderless_table_suspect` | `bool` | Tableau sans bordures probable (§1.4d) |
+| `borderless_reason` | `str\|None` | Raison de la détection borderless |
+
+**Usage dans `--eca-vision` (ENG-109) :**
+```python
+pages_shared = analyse_pages(PDF_PATH)
+n_texts      = len(pages_shared[page_num]['texts'])    # densité pour classification visuelle
+has_table    = pages_shared[page_num]['has_table']     # gate avant extract_tables_from_page
+borderless   = pages_shared[page_num]['borderless_table_suspect']
+```
+
+**LAParams injectés :** `line_overlap=0.5`, `char_margin=2.0`, `line_margin=0.5`,
+`word_margin=0.1`, `boxes_flow=0.5`, `detect_vertical=False`, `all_texts=False`.
+Ces 7 paramètres sont identiques dans `--hybrid` et `--eca-vision` — aucune divergence.
+
+### `extract_tables_from_page(page) → list[tuple]`
+
+Prend un objet page `pdfplumber` et retourne `[(bbox, markdown_str), ...]`.
+
+| Paramètre | Description |
+|---|---|
+| `page` | `pdfplumber.Page` — `pdf_doc.pages[page_num - 1]` |
+| Retour | `[(bbox_tuple, md_string), ...]` — `bbox` = `(x0, top, x1, bottom)` pdfplumber |
+
+**Usage dans `--eca-vision` (ENG-109) :**
+```python
+# Appeler UNIQUEMENT si has_table=True (évite le surcoût sur pages sans tableau)
+table_entries = extract_tables_from_page(plumber_page) if pdata["has_table"] else []
+for (_bbox, md_table) in table_entries:
+    # md_table est déjà formaté en pipe table Markdown avec séparateur
+    md_lines.append(md_table + "\n\n")
+```
+
+**Garanties qualité :** `detect_table_columns()` (V-edges clustering 3pt) + `quality_check()`
+(Filter 0–3) + `detect_and_fix_header_split()` (§1.4e) — identiques entre `--hybrid` et
+`--eca-vision`. Les faux positifs et tables mal formées sont filtrés avant tout retour.
+
+### `detect_table_columns(page) → list[float] | None`
+
+Utilisée en interne par `extract_tables_from_page()`. Retourne les coordonnées X des
+séparateurs de colonnes détectés par V-edges, ou `None` si aucune structure trouvée.
+Ne pas appeler directement depuis `--eca-vision` — utiliser `extract_tables_from_page()`.
+
+---
+
 
