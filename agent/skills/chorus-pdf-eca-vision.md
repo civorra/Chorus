@@ -39,13 +39,38 @@ curl -s --max-time 5 \
   http://localhost:3004/mcp 2>/dev/null | grep -q "serverInfo" && echo "MCP_OK" || echo "MCP_FAIL"
 ```
 
-- `MCP_OK` → continuer vers Phase 0.2.
+- `MCP_OK` → continuer vers Phase 0.1b (test lancement browser).
 - `MCP_FAIL` → ⛔ HARD STOP :
   ```
   [chorus-pdf] --eca-vision requiert le service playwright-mcp (WEB-067).
   Vérifier : docker compose up -d playwright-mcp
   Ou utiliser --hybrid / --auto avec ANTHROPIC_API_KEY.
   ```
+
+### Phase 0.1b — Test lancement browser (gate complémentaire)
+
+> ⛔ **NE PAS tenter `npx playwright install …` dans le container eca-server** — ce
+> container n'a pas de browser et le téléchargement timeoutera (120s+), ce qui déclenche
+> un DONE prématuré dans le terminal webapp.
+>
+> Tester à la place via un appel MCP réel (browser_navigate vers une URL data:) :
+
+```
+browser_navigate("data:text/html,<p>gate</p>")
+```
+
+- Succès (pas d'erreur `distribution … is not found`) → ✅ `BROWSER_OK` → continuer Phase 0.2.
+- Erreur `Chromium distribution 'chrome' is not found` ou similaire → ⛔ HARD STOP :
+  ```
+  [chorus-pdf] playwright-mcp répond mais le browser ne peut pas se lancer.
+  Cause probable : --browser chromium absent du service playwright-mcp.
+  Vérifier docker-compose.yml : npx @playwright/mcp --browser chromium
+  Puis : docker compose up -d --no-build playwright-mcp
+  Ou utiliser --hybrid / --auto avec ANTHROPIC_API_KEY.
+  ```
+
+**⛔ Ne JAMAIS appeler `eca__shell_command("npx playwright install …")` depuis eca-server
+comme workaround — ce n'est pas le bon container. Le browser doit être dans playwright-mcp.**
 
 ---
 
