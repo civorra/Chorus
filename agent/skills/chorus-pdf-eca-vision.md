@@ -7,7 +7,8 @@
 ## Vue d'ensemble
 
 Mode `--eca-vision` : extraction des pages PDF en PNG via `pdftoppm` (Phase 1 — zéro API call),
-puis analyse visuelle via `eca__view_image` (outil natif ECA, Phase 2 — ENG-110 Phase A).
+puis **crop au niveau des figures** (Phase B — ENG-110), puis analyse visuelle via
+`eca__view_image` (outil natif ECA, Phase 2).
 
 **Contraintes :**
 - ⛔ Images déposées dans `corpus/img/<slug>/` — jamais dans `$HOME` ni le workspace root.
@@ -37,10 +38,13 @@ Sortie : `corpus/<slug>-eca-vision.md`
 
 Créer `$SANDBOX/agent/extract-pdf-<slug>-eca-vision.py` avec le contenu suivant.
 
-> Le script produit :
-> - `corpus/img/<slug>/page_NNN.png` — rasterisation pleine page **uniquement** pour les pages à faible densité texte
-> - `corpus/img/<slug>/manifest.json` — dimensions + métadonnées des pages rasterisées
-> - `corpus/<slug>-eca-vision.md` — texte pdfminer + tableaux pdfplumber + marqueurs `[FIGURE_ECA:]`
+> Le script produit (Phase B — ENG-110) :
+> - `corpus/img/<slug>/page_NNN_fig_MM.png` — **crops de figures** (1 PNG par zone graphique détectée)
+>   - `source="pdfplumber_images"` : bbox depuis `pdfplumber page.images` (raster embarquées)
+>   - `source="ltcurve_cluster"` : bbox depuis clustering `LTCurve` pdfminer (vectoriel)
+>   - `source="full_page"` : fallback page entière si aucune figure détectée (`page_NNN.png`)
+> - `corpus/img/<slug>/manifest.json` — dimensions + `bbox_pt` + `source` + `fig_index` par crop
+> - `corpus/<slug>-eca-vision.md` — texte pdfminer + tableaux pdfplumber + marqueurs `[FIGURE_ECA:]` (un par crop)
 
 ```python
 #!/usr/bin/env python3
@@ -56,6 +60,9 @@ Fonctions injectées depuis les sub-skills lors de la génération du script :
 """
 import json, re, struct, subprocess, sys
 from pathlib import Path
+from PIL import Image                                        # crop figures (Phase B)
+from pdfminer.high_level import extract_pages as _ep        # scan LTCurve (Phase B)
+from pdfminer.layout    import LTCurve as _LTCurve          # détection vectorielle (Phase B)
 
 # ── Configuration ────────────────────────────────────────────────────────────
 PDF_PATH  = "PLACEHOLDER_PDF_PATH"
@@ -114,6 +121,88 @@ def extract_page_via_pdftotext_layout(pdf_path, page_num):
         return None
     return result.stdout.strip() or None
 
+# ── Phase B helpers (ENG-110) ─────────────────────────────────────────────────
+
+def cluster_curves_to_figure_bbox(curves, page_width_pt, page_height_pt,
+                                   merge_gap=20, padding=10, min_area_pt2=500):
+    """Agréger les LTCurve d'une page en zones graphiques candidates (Phase B).
+
+    Algorithme :
+    1. Exclure les séparateurs couvrant > 80% de la largeur OU hauteur de page.
+    2. Fusion itérative des bboxes distantes de < merge_gap pts.
+    3. Filtrer les zones trop petites (< min_area_pt2).
+    4. Ajouter une marge padding autour de chaque cluster retenu.
+
+    Returns : liste de [x0, y0, x1, y1] en coordonnées PDF points.
+    """
+    bboxes = []
+    for x0, y0, x1, y1 in curves:
+        bw = abs(x1 - x0); bh = abs(y1 - y0)
+        if bw > 0.8 * page_width_pt or bh > 0.8 * page_height_pt:
+            continue   # séparateur pleine-page — ignorer
+        bboxes.append([min(x0,x1), min(y0,y1), max(x0,x1), max(y0,y1)])
+
+    if not bboxes:
+        return []
+
+    merged = True
+    while merged:
+        merged = False; result = []; used = [False] * len(bboxes)
+        for i, b1 in enumerate(bboxes):
+            if used[i]:
+                continue
+            cluster = list(b1)
+            for j, b2 in enumerate(bboxes):
+                if i == j or used[j]:
+                    continue
+                gap = max(0,
+                          b2[0] - cluster[2], cluster[0] - b2[2],
+                          b2[1] - cluster[3], cluster[1] - b2[3])
+                if gap <= merge_gap:
+                    cluster[0] = min(cluster[0], b2[0])
+                    cluster[1] = min(cluster[1], b2[1])
+                    cluster[2] = max(cluster[2], b2[2])
+                    cluster[3] = max(cluster[3], b2[3])
+                    used[j] = True; merged = True
+            result.append(cluster); used[i] = True
+        bboxes = result
+
+    final = []
+    for b in bboxes:
+        area = (b[2] - b[0]) * (b[3] - b[1])
+        if area >= min_area_pt2:
+            final.append([
+                max(0,              b[0] - padding),
+                max(0,              b[1] - padding),
+                min(page_width_pt,  b[2] + padding),
+                min(page_height_pt, b[3] + padding),
+            ])
+    return final
+
+
+def crop_figure(page_png_path, bbox_pt, page_w_pt, page_h_pt, out_path):
+    """Cropper page_NNN.png à la bbox figure (coords PDF points → pixels PNG).
+
+    Conversion :
+      scale_x = img_w_px / page_w_pt
+      scale_y = img_h_px / page_h_pt
+      Y-inversion : pdfminer origine bas-gauche → PIL origine haut-gauche
+        y0_px = int((page_h_pt - bbox_pt[3]) * scale_y)
+        y1_px = int((page_h_pt - bbox_pt[1]) * scale_y)
+    """
+    img = Image.open(page_png_path)
+    pw, ph = img.size
+    sx = pw / page_w_pt
+    sy = ph / page_h_pt
+    x0 = max(0,  int(bbox_pt[0] * sx))
+    y0 = max(0,  int((page_h_pt - bbox_pt[3]) * sy))
+    x1 = min(pw, int(bbox_pt[2] * sx))
+    y1 = min(ph, int((page_h_pt - bbox_pt[1]) * sy))
+    if x1 <= x0 or y1 <= y0:
+        return False   # bbox dégénérée
+    img.crop((x0, y0, x1, y1)).save(out_path)
+    return True
+
 # ── Phase 1a : scan pdfminer via analyse_pages() (shared — ENG-109) ──────────
 # analyse_pages() injecté depuis chorus-pdf-_shared-text-hybrid.md :
 #   7 LAParams explicites (line_overlap=0.5, char_margin=2.0, line_margin=0.5,
@@ -152,36 +241,118 @@ print(f"  {total_pages} pages total · {len(vision_pages)} pages → vision "
 for p in vision_pages:
     print(f"  p{p['page_num']:03d} texts={p['n_texts']:3d} table={p['has_table']} borderless={p['borderless_table_suspect']}")
 
-# ── Phase 1b : rasterisation — pages nécessitant la vision uniquement ─────────
-print("[chorus-pdf eca-vision] Phase 1b — rasterisation pages vision")
+# ── Phase 1b_i : scan LTCurves pour les pages vision (Phase B — ENG-110) ──────
+print("[chorus-pdf eca-vision] Phase 1b_i — scan LTCurves (Phase B)")
+vision_page_nums = {p["page_num"] for p in vision_pages}
+page_curves   = {}   # pnum → [(x0,y0,x1,y1), ...]
+page_dims_pt  = {}   # pnum → (width_pt, height_pt)
+
+for page_layout in _ep(PDF_PATH):
+    pnum_ly = int(page_layout.pageid)
+    if pnum_ly not in vision_page_nums:
+        continue
+    curves = [(el.x0, el.y0, el.x1, el.y1)
+              for el in page_layout if isinstance(el, _LTCurve)]
+    page_curves[pnum_ly]  = curves
+    page_dims_pt[pnum_ly] = (page_layout.width, page_layout.height)
+
+print("  " + " · ".join(
+    f"p{n}:{len(page_curves.get(n,[]))}c" for n in sorted(vision_page_nums)))
+
+# ── Phase 1b : rasterisation + crop figures (Phase B) ─────────────────────────
+print("[chorus-pdf eca-vision] Phase 1b — rasterisation + crop figures")
 manifest = {}
 pad      = len(str(total_pages))
 
 for pdata in vision_pages:
     pnum     = pdata["page_num"]
-    img_name = f"page_{str(pnum).zfill(pad)}.png"
-    img_path = IMG_DIR / img_name
+    full_png = IMG_DIR / f"page_{str(pnum).zfill(pad)}.png"
 
-    if img_path.exists():
-        print(f"  p{pnum:03d} → {img_name} (déjà présent, skip)")
-    else:
-        ok = rasterize_page(PDF_PATH, pnum, DPI, img_path)
+    # Rasteriser la page entière (fichier temporaire)
+    if not full_png.exists():
+        ok = rasterize_page(PDF_PATH, pnum, DPI, full_png)
         if not ok:
             print(f"  ⚠️  p{pnum:03d} — rasterisation échouée, page ignorée")
             continue
 
-    w, h = png_dimensions(img_path)
-    manifest[img_name] = {"page": pnum, "width": w, "height": h,
-                          "n_texts": pdata["n_texts"]}   # ENG-108 — densité pour adaptive_context_window
-    print(f"  p{pnum:03d} → {img_name} ({w}×{h})")
+    pw_pt, ph_pt = page_dims_pt.get(pnum, (595.0, 842.0))
+    full_w, full_h = png_dimensions(full_png)
+
+    # ── Détection bboxes (priorité 1 : raster, 2 : vectoriel, 3 : fallback) ──
+    fig_metas = []
+
+    # Priorité 1 : images raster embarquées via pdfplumber page.images
+    with pdfplumber.open(PDF_PATH) as _pdf:
+        plumber_imgs = _pdf.pages[pnum - 1].images
+    for im in plumber_imgs:
+        fig_metas.append({
+            "bbox_pt": [im["x0"], im["y0"], im["x1"], im["y1"]],
+            "source":  "pdfplumber_images"
+        })
+
+    # Priorité 2 : clustering LTCurve (vectoriel) si aucune image raster
+    if not fig_metas:
+        clusters = cluster_curves_to_figure_bbox(
+            page_curves.get(pnum, []), pw_pt, ph_pt)
+        for b in clusters:
+            fig_metas.append({"bbox_pt": b, "source": "ltcurve_cluster"})
+
+    # Fallback : page entière
+    if not fig_metas:
+        fig_metas.append({
+            "bbox_pt": [0, 0, pw_pt, ph_pt],
+            "source":  "full_page"
+        })
+
+    # ── Crop et enregistrement dans manifest ──────────────────────────────────
+    for fig_idx, fmeta in enumerate(fig_metas, 1):
+        if fmeta["source"] == "full_page":
+            fig_name = f"page_{str(pnum).zfill(pad)}.png"
+            fig_path = full_png
+            fw, fh   = full_w, full_h
+        else:
+            fig_name = f"page_{str(pnum).zfill(pad)}_fig_{str(fig_idx).zfill(2)}.png"
+            fig_path = IMG_DIR / fig_name
+            if not fig_path.exists():
+                ok = crop_figure(full_png, fmeta["bbox_pt"], pw_pt, ph_pt, fig_path)
+                if not ok:
+                    print(f"  ⚠️  p{pnum:03d} fig{fig_idx:02d} — crop bbox dégénérée, skip")
+                    continue
+            fw, fh = png_dimensions(fig_path)
+
+        manifest[fig_name] = {
+            "page":      pnum,
+            "fig_index": fig_idx,
+            "bbox_pt":   fmeta["bbox_pt"],
+            "width":     fw,
+            "height":    fh,
+            "n_texts":   pdata["n_texts"],
+            "source":    fmeta["source"]
+        }
+        print(f"  p{pnum:03d} fig{fig_idx:02d} → {fig_name} ({fw}×{fh}) [{fmeta['source']}]")
+
+    # Supprimer la page entière si des crops ont été produits (économie disque)
+    if fig_metas[0]["source"] != "full_page" and full_png.exists():
+        full_png.unlink()
 
 MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
-print(f"[chorus-pdf eca-vision] manifest → {MANIFEST} ({len(manifest)} pages rasterisées)")
+n_raster  = sum(1 for m in manifest.values() if m["source"] == "pdfplumber_images")
+n_cluster = sum(1 for m in manifest.values() if m["source"] == "ltcurve_cluster")
+n_full    = sum(1 for m in manifest.values() if m["source"] == "full_page")
+print(f"[chorus-pdf eca-vision] manifest → {MANIFEST} "
+      f"({len(manifest)} crops : {n_raster} raster · {n_cluster} cluster · {n_full} full_page)")
 
 # ── Phase 1c : extraction texte + tableaux + insertion marqueurs ─────────────
 print("[chorus-pdf eca-vision] Phase 1c — extraction texte + pdfplumber tables")
 
-vision_set = {meta["page"] for meta in manifest.values()}
+# Phase B : construire vision_map pnum → [fig_name, ...] (trié par fig_index)
+vision_map = {}
+for fig_name, meta in manifest.items():
+    vision_map.setdefault(meta["page"], []).append(fig_name)
+for pnum in vision_map:
+    vision_map[pnum].sort(key=lambda n: manifest[n].get("fig_index", 1))
+
+vision_set = set(vision_map.keys())
 md_lines   = []
 
 with pdfplumber.open(PDF_PATH) as pdf_doc:
@@ -230,12 +401,18 @@ with pdfplumber.open(PDF_PATH) as pdf_doc:
             if text not in table_texts:
                 md_lines.append(text + "\n")
 
-        # Marqueur [FIGURE_ECA:] si page rasterisée
+        # Marqueurs [FIGURE_ECA:] — un par crop (Phase B)
         if pnum in vision_set:
-            img_name = f"page_{str(pnum).zfill(pad)}.png"
-            md_lines.append(
-                f"[FIGURE_ECA: corpus/img/{SLUG}/{img_name} | page {pnum}]\n"
-            )
+            for fig_name in vision_map[pnum]:
+                meta = manifest[fig_name]
+                fi   = meta.get("fig_index", 1)
+                src  = meta.get("source", "full_page")
+                # Format : "page N" pour full_page (compatibilité Phase A)
+                #          "page N fig M" pour crops (Phase B)
+                label = f"page {pnum}" if src == "full_page" else f"page {pnum} fig {fi}"
+                md_lines.append(
+                    f"[FIGURE_ECA: corpus/img/{SLUG}/{fig_name} | {label}]\n"
+                )
 
         md_lines.append(f"=== END PAGE {pnum} ===\n")
 
@@ -243,7 +420,8 @@ OUT_MD.write_text("".join(md_lines), encoding="utf-8")
 marker_count = sum(1 for l in md_lines if "[FIGURE_ECA:" in l)
 print(f"[chorus-pdf eca-vision] → {OUT_MD}")
 print(f"[chorus-pdf eca-vision] Phase 1 terminée : {total_pages} pages · "
-      f"{marker_count} marqueurs FIGURE_ECA · {len(manifest)} pages rasterisées")
+      f"{marker_count} marqueurs FIGURE_ECA · {len(manifest)} crops "
+      f"({n_raster} raster · {n_cluster} cluster · {n_full} full_page)")
 ```
 
 ### 1.2 Dépendances requises
@@ -264,9 +442,10 @@ python3 "$SANDBOX/agent/extract-pdf-<slug>-eca-vision.py"
 > ⚠️ **Ne pas utiliser `claude-python`** — ce script n'appelle aucune API Anthropic.
 
 Vérifier après exécution :
-- `corpus/img/<slug>/manifest.json` : uniquement des **crops** de figures (pas de pages entières).
-- `corpus/<slug>-eca-vision.md` : texte + tableaux pipe + marqueurs `[FIGURE_ECA:]`.
-- Nombre de PNG dans `corpus/img/<slug>/` = nombre de `LTFigure` détectées (≪ nombre de pages).
+- `corpus/img/<slug>/manifest.json` : chaque entrée possède les clés `source`, `bbox_pt`, `fig_index`.
+- Compteurs log Phase 1b : `N raster · M cluster · K full_page` cohérents avec le profil PDF.
+- `corpus/img/<slug>/` : fichiers `page_NNN_fig_MM.png` (crops) ou `page_NNN.png` (full_page uniquement).
+- `corpus/<slug>-eca-vision.md` : texte + tableaux pipe + **N marqueurs `[FIGURE_ECA:]`** (un par crop).
 
 ---
 
@@ -287,20 +466,30 @@ from pathlib import Path
 manifest = json.loads((Path(SANDBOX) / "corpus" / "img" / SLUG / "manifest.json").read_text())
 md_text  = (Path(SANDBOX) / "corpus" / f"{SLUG}-eca-vision.md").read_text()
 
-# Format marqueur Phase 1 : [FIGURE_ECA: corpus/img/<slug>/page_NN.png | page N]
+# Format marqueur Phase B : [FIGURE_ECA: corpus/img/<slug>/page_NNN_fig_MM.png | page N fig M]
+# Format marqueur fallback : [FIGURE_ECA: corpus/img/<slug>/page_NNN.png | page N]
+# Les deux formats sont supportés — le nom de fichier dans manifest est la clé.
 markers = re.findall(
-    r'\[FIGURE_ECA: (corpus/img/[^\|]+\|[^\]]+)\]',
+    r'\[FIGURE_ECA: (corpus/img/[^\|]+)\|([^\]]+)\]',
     md_text
 )
-# Normaliser : [(img_path, page_num), ...]
+# Normaliser : [(img_path, label), ...]
 parsed = []
-for m in markers:
-    parts = [p.strip() for p in m.split("|")]
-    img_path = parts[0]                        # "corpus/img/<slug>/page_NN.png"
-    page_num = int(parts[1].replace("page","")) # "page 16" → 16
-    parsed.append((img_path, page_num))
+for img_path_raw, label_raw in markers:
+    img_path = img_path_raw.strip()
+    label    = label_raw.strip()
+    # Extraire page_num (toujours présent dans le label)
+    page_num_m = re.search(r'page\s+(\d+)', label)
+    page_num   = int(page_num_m.group(1)) if page_num_m else 0
+    # source depuis manifest
+    img_name = Path(img_path).name
+    source   = manifest.get(img_name, {}).get("source", "full_page")
+    parsed.append((img_path, page_num, source))
 
-print(f"{len(parsed)} marqueurs FIGURE_ECA à traiter")
+n_crops   = sum(1 for _, _, s in parsed if s != "full_page")
+n_fullpg  = sum(1 for _, _, s in parsed if s == "full_page")
+print(f"{len(parsed)} marqueurs FIGURE_ECA à traiter "
+      f"({n_crops} crops · {n_fullpg} full_page)")
 ```
 
 ### 2.1b — Contexte textuel adjacent (ENG-107)
@@ -414,8 +603,9 @@ def extract_surrounding_context(md_text, img_path,
 
 Créer un plan `eca__task` avec **une tâche par marqueur** :
 ```
-T01 — page-003.png (page 3)  → pending
-T02 — page-007.png (page 7)  → pending
+T01 — page-003_fig_01.png (page 3 — ltcurve_cluster)   → pending
+T02 — page-003_fig_02.png (page 3 — ltcurve_cluster)   → pending
+T03 — page-004.png        (page 4 — full_page)          → pending
 ...
 ```
 
@@ -426,19 +616,23 @@ T02 — page-007.png (page 7)  → pending
 Pour chaque marqueur (en ordre, blocs de 5) :
 
 ```
-# a. Lire la densité de texte depuis le manifest
-img_name = Path(img_path).name          # ex: "page_016.png"
-n_texts  = manifest[img_name].get("n_texts", 50)   # défaut 50 si ancien manifest
+# a. Lire le manifest pour ce crop (Phase B : img_name = page_NNN_fig_MM.png ou page_NNN.png)
+img_name = Path(img_path).name          # ex: "page_003_fig_01.png" ou "page_004.png"
+meta     = manifest.get(img_name, {})
+n_texts  = meta.get("n_texts", 50)     # ENG-108 — densité pour adaptive_context_window
+source   = meta.get("source", "full_page")   # "pdfplumber_images"|"ltcurve_cluster"|"full_page"
 
 # b. Calculer la fenêtre adaptive + extraire le contexte (ENG-107/108)
 n_before, n_after = adaptive_context_window(n_texts)
 context = extract_surrounding_context(md_text, img_path, n_before, n_after)
 # img_path = valeur de la variable issue de parsed[] pour ce marqueur
-# ex. "corpus/img/05-building-regulations-2010/page_004.png"
+# ex. "corpus/img/05-building-regulations-2010/page_003_fig_01.png"
 
-# c. Appeler eca__view_image avec le chemin absolu de l'image
+# c. Appeler eca__view_image avec le chemin absolu du crop
 #    Le chemin absolu est SANDBOX + "/" + img_path
-#    ex. "/chorus/engine/sandboxes/05-building-regulations-2010/corpus/img/05-building/page_004.png"
+#    ex. "/chorus/engine/sandboxes/05-building-regulations-2010/corpus/img/<slug>/page_003_fig_01.png"
+#    Note Phase B : Vision reçoit UNIQUEMENT la zone graphique cropée — pas la page entière
+#    sauf source="full_page" (aucune figure détectée — même comportement que Phase A)
 eca__view_image(path="<SANDBOX>/<img_path>")
 
 → Prompt Vision obligatoire (à formuler explicitement dans le message à Claude) :
@@ -625,7 +819,7 @@ Le rapport est écrit dans `workspace/reports/markdown-check-<slug>-eca-vision.m
 
 | Pitfall | Symptôme | Fix |
 |---|---|---|
-| Chemin absolu incorrect pour `eca__view_image` | `file not found` ou description vide | Le chemin doit être absolu : `<SANDBOX>/<img_path>` — ex. `/chorus/engine/sandboxes/05-building/corpus/img/<slug>/page_004.png` |
+| Chemin absolu incorrect pour `eca__view_image` | `file not found` ou description vide | Le chemin doit être absolu : `<SANDBOX>/<img_path>` — ex. `/chorus/engine/sandboxes/05-building/corpus/img/<slug>/page_003_fig_01.png` |
 | Images dans `$HOME` ou workspace root | Pollution des répertoires utilisateur | Toujours `corpus/img/<slug>/` (Phase 1.1) |
 | Bloc > 5 images par tour | Explosion contexte LLM, timeout | ⛔ Max 5 par bloc, `eca__task` obligatoire (Phase 2.3) |
 | PDF sans figures (texte pur) | 0 marqueurs `[FIGURE_ECA:]` | Normal — sortie = texte pdfminer uniquement, naming `-eca-vision.md` conservé |
@@ -637,3 +831,7 @@ Le rapport est écrit dans `workspace/reports/markdown-check-<slug>-eca-vision.m
 | Pattern C — table + prose (image = redondance totale) | Vision re-décrit des valeurs déjà capturées par pdfminer | ⛔ Prompt contextualisé ENG-107 : "SURROUNDING TEXT" adjacent → Vision répond `NO_FIGURE` → marqueur supprimé |
 | Contexte extrait vide (page isolée en début de section) | `extract_surrounding_context()` retourne `""` | Fallback automatique vers le prompt original sans bloc `SURROUNDING TEXT` (Phase 2.3) |
 | Marqueur introuvable dans md_text (`img_path` mal formé) | `extract_surrounding_context()` retourne `""` silencieusement | Vérifier que `img_path` correspond exactement au chemin dans le marqueur (sans espace de trop) |
+| **[Phase B]** `pageid` pdfminer ≠ numéro de page 1-based | `page_curves` vide → fallback `full_page` systématique | Vérifier `page_layout.pageid` sur le PDF ; si décalage : utiliser `enumerate(_ep(PDF_PATH), 1)` à la place |
+| **[Phase B]** Cluster trop large (bandeau horizontal) | Vision reçoit un crop très large et peu haut → texte seul | Acceptable — Vision répond `NO_FIGURE` ; ajuster `min_area_pt2` ou `0.8*page_height_pt` si trop de faux positifs |
+| **[Phase B]** `crop_figure()` bbox dégénérée (x0≥x1 ou y0≥y1) | Crop vide ou erreur PIL | Y-inversion correcte requise : `y0_px = (page_h_pt - bbox_pt[3]) * sy` — vérifier signe |
+| **[Phase B]** `page_NNN.png` supprimé avant tous les crops | `FileNotFoundError` sur crops suivants | La suppression se fait **après** tous les crops de la page — jamais en cours de boucle `fig_metas` |
