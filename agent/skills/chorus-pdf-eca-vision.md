@@ -395,9 +395,12 @@ playwright__browser_evaluate(
 # Si False → log WARNING, conserver le marqueur original, marquer tâche ⚠️, passer au suivant
 
 # f. Screenshot pleine page → Claude Vision analyse avec prompt ciblé graphiques
-# ⛔ fullPage=True obligatoire : capture le contenu scrollable complet,
-#    indépendamment de la hauteur physique de la fenêtre headed.
-playwright__browser_take_screenshot(fullPage=True)
+# ⛔ OBLIGATION : appeler playwright__browser_take_screenshot avec fullPage=true
+#    (paramètre OBLIGATOIRE — ne pas omettre même si la fenêtre semble complète).
+#    Sans fullPage=true, la capture est tronquée en mode headed si H > résolution écran.
+#
+# Appel EXACT à effectuer (aucune variation acceptée) :
+playwright__browser_take_screenshot(fullPage=true, filename="eca-vision-current.png")
 
 → Prompt Vision obligatoire (à formuler explicitement dans le message à Claude) :
 
