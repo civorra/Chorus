@@ -129,9 +129,12 @@ def cluster_curves_to_figure_bbox(curves, page_width_pt, page_height_pt,
 
     Algorithme :
     1. Exclure les séparateurs couvrant > 80% de la largeur OU hauteur de page.
-    2. Fusion itérative des bboxes distantes de < merge_gap pts.
-    3. Filtrer les zones trop petites (< min_area_pt2).
-    4. Ajouter une marge padding autour de chaque cluster retenu.
+    2. Exclure les lignes fines traversantes : bandeau horizontal (bh<5%h ET bw>50%w)
+       ou filet vertical (bw<5%w ET bh>50%h). Ne filtre PAS les lignes courtes
+       de cellules de table (fines mais non traversantes).
+    3. Fusion itérative des bboxes distantes de < merge_gap pts.
+    4. Filtrer les zones trop petites (< min_area_pt2).
+    5. Ajouter une marge padding autour de chaque cluster retenu.
 
     Returns : liste de [x0, y0, x1, y1] en coordonnées PDF points.
     """
@@ -140,6 +143,11 @@ def cluster_curves_to_figure_bbox(curves, page_width_pt, page_height_pt,
         bw = abs(x1 - x0); bh = abs(y1 - y0)
         if bw > 0.8 * page_width_pt or bh > 0.8 * page_height_pt:
             continue   # séparateur pleine-page — ignorer
+        # Lignes traversantes fines : bandeau horizontal ou filet vertical
+        if bh < 0.05 * page_height_pt and bw > 0.5 * page_width_pt:
+            continue   # pied/en-tête de page (fin ET large)
+        if bw < 0.05 * page_width_pt and bh > 0.5 * page_height_pt:
+            continue   # séparateur vertical traversant (fin ET haut)
         bboxes.append([min(x0,x1), min(y0,y1), max(x0,x1), max(y0,y1)])
 
     if not bboxes:
