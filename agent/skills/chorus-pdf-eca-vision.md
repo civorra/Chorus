@@ -72,25 +72,28 @@ playwright__browser_take_screenshot()
 
 ## Phase 1 — Extraction Python (zéro appel API)
 
-> **Principe : mode `--hybrid` + crops figures pour ECA vision.**
-> - Texte : `pdfminer` (toutes les pages)
+> **Principe : mode `--hybrid` + classification densité texte pour ECA vision.**
+> - Texte : `pdfminer` (toutes les pages — y compris depuis les Form XObjects)
 > - Tableaux vectoriels : `pdfplumber` (pipe tables — comme `--hybrid`)
-> - Figures (`LTFigure`) : `pdftoppm` sur les pages concernées uniquement → **crop PIL** de chaque figure
-> - ⛔ Pas de rasterisation des pages sans figure — pas de comportement `--images`
+> - Détection visuelle : **densité de texte** (nb `LTTextBox` par page), pas `LTFigure`
+>   - Pages **denses** (> `TEXT_DENSITY_THRESHOLD` LTTextBox) → texte seul
+>   - Pages **légères** (≤ seuil) → rasterisation pleine page → `[FIGURE_ECA:]`
+> - ⛔ `LTFigure` bbox inutilisable sur les PDFs à Form XObjects (ratio=1.00 sur chaque page)
+>   — ce pattern est détecté et ignoré automatiquement
 
 ### 1.1 Générer le script d'extraction
 
 Créer `$SANDBOX/agent/extract-pdf-<slug>-eca-vision.py` avec le contenu suivant.
 
 > Le script produit :
-> - `corpus/img/<slug>/fig_NNN_pPP.png` — **crops** des figures uniquement (pas de pages entières)
-> - `corpus/img/<slug>/manifest.json` — dimensions des crops + métadonnées par figure
+> - `corpus/img/<slug>/page_NNN.png` — rasterisation pleine page **uniquement** pour les pages à faible densité texte
+> - `corpus/img/<slug>/manifest.json` — dimensions + métadonnées des pages rasterisées
 > - `corpus/<slug>-eca-vision.md` — texte pdfminer + tableaux pdfplumber + marqueurs `[FIGURE_ECA:]`
 
 ```python
 #!/usr/bin/env python3
-"""chorus-pdf --eca-vision : Phase 1 — hybrid text/tables + crops figures pour ECA vision."""
-import json, re, struct, subprocess, sys, tempfile
+"""chorus-pdf --eca-vision : Phase 1 — hybrid text/tables + classification densité texte."""
+import json, re, struct, subprocess, sys
 from pathlib import Path
 
 # ── Configuration ────────────────────────────────────────────────────────────
@@ -98,149 +101,132 @@ PDF_PATH  = "PLACEHOLDER_PDF_PATH"
 SANDBOX   = "PLACEHOLDER_SANDBOX"
 SLUG      = "PLACEHOLDER_SLUG"
 DPI       = 150
-SCALE     = DPI / 72.0   # points PDF → pixels PNG
 
-IMG_DIR   = Path(SANDBOX) / "corpus" / "img" / SLUG
-OUT_MD    = Path(SANDBOX) / "corpus" / f"{SLUG}-eca-vision.md"
-MANIFEST  = IMG_DIR / "manifest.json"
+# Seuil de densité texte : pages avec PLUS de N LTTextBox → texte seul (pas de vision)
+# Calibré sur PDFs UK Building Regs (TOC ~126, prose dense ~50-100, diagrammes 5-45)
+# Ajuster si nécessaire selon le corpus.
+TEXT_DENSITY_THRESHOLD = 50
+
+IMG_DIR  = Path(SANDBOX) / "corpus" / "img" / SLUG
+OUT_MD   = Path(SANDBOX) / "corpus" / f"{SLUG}-eca-vision.md"
+MANIFEST = IMG_DIR / "manifest.json"
 
 IMG_DIR.mkdir(parents=True, exist_ok=True)
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def png_dimensions(path):
-    """Lire W×H depuis le header PNG (struct, sans PIL)."""
+    """Lire W×H depuis le header PNG (struct, sans dépendance externe)."""
     with open(path, "rb") as f:
         f.read(16)
         w = struct.unpack(">I", f.read(4))[0]
         h = struct.unpack(">I", f.read(4))[0]
     return w, h
 
-def rasterize_page(pdf_path, page_num, dpi, out_prefix):
-    """Rasteriser une seule page via pdftoppm. Retourne le chemin du PNG produit."""
+def rasterize_page(pdf_path, page_num, dpi, out_path):
+    """Rasteriser une seule page via pdftoppm → out_path (PNG)."""
+    tmp_prefix = str(out_path.parent / "_tmp_ppm")
     result = subprocess.run(
         ["pdftoppm", "-r", str(dpi), "-f", str(page_num), "-l", str(page_num),
-         "-png", pdf_path, str(out_prefix)],
+         "-png", pdf_path, tmp_prefix],
         capture_output=True, text=True
     )
     if result.returncode != 0:
         raise RuntimeError(f"pdftoppm page {page_num}: {result.stderr}")
-    # pdftoppm produit <prefix>-NNN.png (zéro-paddé selon nb total de pages)
-    matches = sorted(Path(out_prefix).parent.glob(f"{Path(out_prefix).name}-*.png"))
-    return matches[-1] if matches else None
+    # pdftoppm produit _tmp_ppm-NNN.png
+    matches = sorted(Path(tmp_prefix).parent.glob("_tmp_ppm-*.png"))
+    if not matches:
+        return False
+    matches[-1].rename(out_path)   # renommer proprement
+    return True
 
-def crop_figure(page_png, bbox_pdf, page_height_pt, scale):
-    """Crop un LTFigure depuis la page PNG. Retourne PIL Image.
-    bbox_pdf = (x0, y0, x1, y1) en points, origine bas-gauche PDF.
-    PNG origine haut-gauche — conversion nécessaire.
-    """
-    from PIL import Image
-    img = Image.open(page_png)
-    pw, ph = img.size
-    x0, y0, x1, y1 = bbox_pdf
-    # Conversion PDF (bas-gauche) → pixels (haut-gauche)
-    px0 = int(x0 * scale)
-    py0 = int((page_height_pt - y1) * scale)
-    px1 = int(x1 * scale)
-    py1 = int((page_height_pt - y0) * scale)
-    # Clamp aux dimensions réelles
-    px0, py0 = max(0, px0), max(0, py0)
-    px1, py1 = min(pw, px1), min(ph, py1)
-    if px1 <= px0 or py1 <= py0:
-        return None
-    return img.crop((px0, py0, px1, py1))
-
-# ── Phase 1a : scan pdfminer — détecter les pages avec LTFigure ──────────────
-print("[chorus-pdf eca-vision] Phase 1a — scan pdfminer (LTFigure detection)")
+# ── Phase 1a : scan pdfminer — classifier chaque page ────────────────────────
+print("[chorus-pdf eca-vision] Phase 1a — scan pdfminer (text density classification)")
 from pdfminer.high_level import extract_pages
-from pdfminer.layout import LAParams, LTFigure, LTTextBox, LTLayoutContainer
+from pdfminer.layout import LAParams, LTFigure, LTTextBox
 import pdfplumber
 
-laparams  = LAParams()
-pages_data = []   # [{page_num, height_pt, figures:[bbox,...], textboxes:[text,...]}]
+laparams   = LAParams()
+pages_data = []
 
 for page_num, page_layout in enumerate(extract_pages(PDF_PATH, laparams=laparams), 1):
-    figures, texts = [], []
+    texts = []
     for element in page_layout:
         if isinstance(element, LTTextBox):
             t = element.get_text().strip()
             if t:
-                texts.append((element.bbox[1], t))   # (y0, text) pour tri vertical
-        elif isinstance(element, LTFigure):
-            figures.append(element.bbox)
-    # Tri textes par position verticale décroissante (haut → bas)
+                texts.append((element.bbox[1], t))   # (y0, text) tri vertical
     texts.sort(key=lambda x: -x[0])
+
+    # Détecter les LTFigure page-entière (Form XObject — ratio > 0.9)
+    page_area = page_layout.width * page_layout.height
+    has_fullpage_xobj = any(
+        isinstance(e, LTFigure) and
+        (e.bbox[2]-e.bbox[0]) * (e.bbox[3]-e.bbox[1]) / page_area > 0.9
+        for e in page_layout
+    )
+
+    n_texts = len(texts)
+    # Classification : dense = texte seul / léger = vision requise
+    needs_vision = (n_texts <= TEXT_DENSITY_THRESHOLD)
+
     pages_data.append({
-        "page_num":  page_num,
-        "height_pt": page_layout.height,
-        "width_pt":  page_layout.width,
-        "figures":   figures,
-        "texts":     [t for _, t in texts],
+        "page_num":       page_num,
+        "height_pt":      page_layout.height,
+        "width_pt":       page_layout.width,
+        "texts":          [t for _, t in texts],
+        "n_texts":        n_texts,
+        "has_xobj":       has_fullpage_xobj,
+        "needs_vision":   needs_vision,
     })
 
-total_pages  = len(pages_data)
-pages_w_figs = [p for p in pages_data if p["figures"]]
-print(f"  {total_pages} pages · {len(pages_w_figs)} pages avec figures "
-      f"· {sum(len(p['figures']) for p in pages_data)} LTFigure total")
+total_pages   = len(pages_data)
+vision_pages  = [p for p in pages_data if p["needs_vision"]]
+print(f"  {total_pages} pages total · {len(vision_pages)} pages → vision "
+      f"· {total_pages - len(vision_pages)} pages → texte seul "
+      f"(seuil TEXT_DENSITY_THRESHOLD={TEXT_DENSITY_THRESHOLD})")
+for p in vision_pages:
+    print(f"  p{p['page_num']:03d} texts={p['n_texts']:3d} xobj={p['has_xobj']}")
 
-# ── Phase 1b : rasterisation + crop — pages avec LTFigure uniquement ─────────
-print("[chorus-pdf eca-vision] Phase 1b — rasterisation + crop figures")
-manifest    = {}
-fig_index   = 0
+# ── Phase 1b : rasterisation — pages nécessitant la vision uniquement ─────────
+print("[chorus-pdf eca-vision] Phase 1b — rasterisation pages vision")
+manifest = {}
+pad      = len(str(total_pages))
 
-with tempfile.TemporaryDirectory(prefix="chorus-eca-vision-") as tmpdir:
-    for pdata in pages_w_figs:
-        pnum       = pdata["page_num"]
-        height_pt  = pdata["height_pt"]
-        pad        = len(str(total_pages))
-        prefix     = str(Path(tmpdir) / f"page")
+for pdata in vision_pages:
+    pnum     = pdata["page_num"]
+    img_name = f"page_{str(pnum).zfill(pad)}.png"
+    img_path = IMG_DIR / img_name
 
-        page_png = rasterize_page(PDF_PATH, pnum, DPI, prefix)
-        if not page_png:
-            print(f"  ⚠️  page {pnum} — rasterisation échouée, figures ignorées")
+    if img_path.exists():
+        print(f"  p{pnum:03d} → {img_name} (déjà présent, skip)")
+    else:
+        ok = rasterize_page(PDF_PATH, pnum, DPI, img_path)
+        if not ok:
+            print(f"  ⚠️  p{pnum:03d} — rasterisation échouée, page ignorée")
             continue
 
-        for bbox in pdata["figures"]:
-            fig_index += 1
-            crop_name = f"fig_{fig_index:03d}_p{str(pnum).zfill(pad)}.png"
-            crop_path = IMG_DIR / crop_name
-
-            cropped = crop_figure(page_png, bbox, height_pt, SCALE)
-            if cropped is None:
-                print(f"  ⚠️  fig {fig_index:03d} page {pnum} — bbox vide, ignorée")
-                continue
-
-            cropped.save(crop_path)
-            w, h = cropped.size
-            manifest[crop_name] = {"page": pnum, "fig_index": fig_index,
-                                   "width": w, "height": h,
-                                   "bbox_pdf": list(bbox)}
-            print(f"  fig {fig_index:03d} p{pnum} → {crop_name} ({w}×{h})")
-
-        # La page PNG temporaire est supprimée automatiquement (tmpdir)
+    w, h = png_dimensions(img_path)
+    manifest[img_name] = {"page": pnum, "width": w, "height": h}
+    print(f"  p{pnum:03d} → {img_name} ({w}×{h})")
 
 MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
-print(f"[chorus-pdf eca-vision] manifest → {MANIFEST} ({len(manifest)} crops)")
+print(f"[chorus-pdf eca-vision] manifest → {MANIFEST} ({len(manifest)} pages rasterisées)")
 
 # ── Phase 1c : extraction texte + tableaux + insertion marqueurs ─────────────
 print("[chorus-pdf eca-vision] Phase 1c — extraction texte + pdfplumber tables")
 
-# Index des figures par page (pour insertion au bon endroit)
-figs_by_page = {}
-for crop_name, meta in manifest.items():
-    figs_by_page.setdefault(meta["page"], []).append((meta["fig_index"], crop_name, meta["bbox_pdf"]))
-
-md_lines    = []
-pad         = len(str(total_pages))
+vision_set = {meta["page"] for meta in manifest.values()}
+md_lines   = []
 
 with pdfplumber.open(PDF_PATH) as pdf_doc:
     for pdata in pages_data:
         pnum = pdata["page_num"]
         md_lines.append(f"\n=== PAGE {pnum} ===\n")
 
-        # Tableaux pdfplumber (vectoriels) — comme mode --hybrid
+        # Tableaux pdfplumber (toutes les pages — vectoriels)
         plumber_page = pdf_doc.pages[pnum - 1]
-        tables = plumber_page.extract_tables()
-        table_texts = set()
+        tables       = plumber_page.extract_tables()
+        table_texts  = set()
         for table in tables:
             if not table:
                 continue
@@ -251,25 +237,22 @@ with pdfplumber.open(PDF_PATH) as pdf_doc:
             if rows:
                 sep = "| " + " | ".join(["---"] * len(table[0])) + " |"
                 rows.insert(1, sep)
-                table_md = "\n".join(rows)
-                md_lines.append(table_md + "\n\n")
-                # Mémoriser le texte du tableau pour éviter la double extraction pdfminer
+                md_lines.append("\n".join(rows) + "\n\n")
                 for row in table:
                     for cell in row:
                         if cell:
                             table_texts.add(str(cell).strip())
 
-        # Texte pdfminer (hors cellules tableau déjà extraites)
+        # Texte pdfminer (hors cellules tableau)
         for text in pdata["texts"]:
             if text not in table_texts:
                 md_lines.append(text + "\n")
 
-        # Marqueurs [FIGURE_ECA:] pour les crops de cette page
-        for fig_idx, crop_name, bbox in sorted(figs_by_page.get(pnum, [])):
+        # Marqueur [FIGURE_ECA:] si page rasterisée
+        if pnum in vision_set:
+            img_name = f"page_{str(pnum).zfill(pad)}.png"
             md_lines.append(
-                f"[FIGURE_ECA: corpus/img/{SLUG}/{crop_name} | "
-                f"page {pnum} | fig {fig_idx:03d} | "
-                f"bbox {bbox[0]:.0f},{bbox[1]:.0f},{bbox[2]:.0f},{bbox[3]:.0f}]\n"
+                f"[FIGURE_ECA: corpus/img/{SLUG}/{img_name} | page {pnum}]\n"
             )
 
         md_lines.append(f"=== END PAGE {pnum} ===\n")
@@ -278,7 +261,7 @@ OUT_MD.write_text("".join(md_lines), encoding="utf-8")
 marker_count = sum(1 for l in md_lines if "[FIGURE_ECA:" in l)
 print(f"[chorus-pdf eca-vision] → {OUT_MD}")
 print(f"[chorus-pdf eca-vision] Phase 1 terminée : {total_pages} pages · "
-      f"{marker_count} marqueurs FIGURE_ECA · {len(manifest)} crops PNG")
+      f"{marker_count} marqueurs FIGURE_ECA · {len(manifest)} pages rasterisées")
 ```
 
 ### 1.2 Dépendances requises
@@ -486,4 +469,6 @@ chorus-markdown <sandbox> corpus/sources/<pdf-file> corpus/<slug>-eca-vision.md 
 | Bloc > 5 images par tour | Explosion contexte LLM, timeout | ⛔ Max 5 par bloc, `eca__task` obligatoire (Phase 2.5) |
 | `img.complete = False` au screenshot | Image non chargée → description vide | Guard `playwright__browser_evaluate` + `wait_for(2)` (Phase 2.5e) |
 | PDF sans figures (texte pur) | 0 marqueurs `[FIGURE_ECA:]` | Normal — sortie = texte pdfminer uniquement, naming `-eca-vision.md` conservé |
-| `pdftoppm` sur **toutes** les pages | Comportement `--images` (toutes pages en PNG) | ⛔ `pdftoppm` uniquement sur `pages_w_figs` (Phase 1b) — pages sans `LTFigure` = texte seul |
+| `LTFigure` bbox = page entière | PDF à Form XObjects → `LTFigure` ratio=1.00 sur chaque page → inutilisable | ⛔ Ne pas utiliser `LTFigure` bbox pour la détection — utiliser la densité `LTTextBox` (Phase 1a) |
+| `TEXT_DENSITY_THRESHOLD` trop bas | Pages mixtes (texte + diagramme) exclues de la vision | Ajuster le seuil — défaut 50 convient aux normes techniques ; hausser pour corpora très denses |
+| `pdftoppm` sur **toutes** les pages | Comportement `--images` (toutes pages en PNG) | ⛔ `pdftoppm` uniquement sur `vision_pages` (n_texts ≤ seuil) — Phase 1b |
