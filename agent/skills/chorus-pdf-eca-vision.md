@@ -357,27 +357,33 @@ def extract_surrounding_context(md_text, img_path,
     if marker_idx is None:
         return ""
 
-    # Prédicat : ligne de contenu pdfminer (hors balises de page et marqueurs ECA)
-    _skip = _re.compile(r'^===\s*(END\s+)?PAGE\s+\d+\s*===\s*$')
+    # Détecteur de frontière de page — STOP (ne pas traverser)
+    # On stoppe la collecte dès qu'une balise === PAGE N === ou === END PAGE N ===
+    # est rencontrée : le contexte utile est celui de la MÊME page que le marqueur.
+    _page_boundary = _re.compile(r'^===\s*(END\s+)?PAGE\s+\d+\s*===\s*$')
 
     def _is_content(line):
         s = line.strip()
         return (bool(s)
-                and not _skip.match(s)
+                and not _page_boundary.match(s)
                 and not s.startswith('[FIGURE_ECA:'))
 
-    # Lignes avant (du plus proche au plus lointain, puis inversées)
+    # Lignes avant — s'arrêter à la frontière de page (⛔ ne pas traverser)
     before = []
     i = marker_idx - 1
     while i >= 0 and len(before) < n_before:
+        if _page_boundary.match(lines[i].strip()):
+            break      # frontière de page atteinte — arrêt immédiat
         if _is_content(lines[i]):
             before.insert(0, lines[i].strip())
         i -= 1
 
-    # Lignes après
+    # Lignes après — même contrainte de frontière
     after = []
     i = marker_idx + 1
     while i < len(lines) and len(after) < n_after:
+        if _page_boundary.match(lines[i].strip()):
+            break      # frontière de page atteinte — arrêt immédiat
         if _is_content(lines[i]):
             after.append(lines[i].strip())
         i += 1
