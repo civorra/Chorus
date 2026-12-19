@@ -318,6 +318,79 @@ for m in markers:
 print(f"{len(parsed)} marqueurs FIGURE_ECA à traiter")
 ```
 
+### 2.1b — Contexte textuel adjacent (ENG-107)
+
+> **Principe :** pour chaque marqueur `[FIGURE_ECA:]`, extraire les lignes pdfminer
+> adjacentes dans le `.md` produit en Phase 1 et les injecter dans le prompt Vision.
+> Cela ancre la description dans les identifiants de slots (Hp, t₁, 2C11…) déjà présents
+> dans le texte normatif, au lieu d'une description aveugle générique.
+
+```python
+# ── Constantes de fenêtre de contexte (ENG-107) ──────────────────────────────
+CONTEXT_LINES_BEFORE = 20   # lignes pdfminer à injecter AVANT le marqueur [FIGURE_ECA:]
+CONTEXT_LINES_AFTER  = 10   # lignes pdfminer à injecter APRÈS le marqueur
+
+
+def extract_surrounding_context(md_text, img_path,
+                                 n_before=CONTEXT_LINES_BEFORE,
+                                 n_after=CONTEXT_LINES_AFTER):
+    """Extraire jusqu'à n_before + n_after lignes de contenu pdfminer autour du marqueur.
+
+    Filtre les lignes vides et les en-têtes de page (=== PAGE N ===).
+    Retourne une chaîne vide si le marqueur est introuvable ou si aucun contexte n'est disponible.
+
+    Parameters
+    ----------
+    md_text   : contenu complet de <slug>-eca-vision.md (string)
+    img_path  : chemin de l'image tel qu'il apparaît dans le marqueur,
+                ex. "corpus/img/05-building/page_004.png"
+    n_before  : nombre maximum de lignes de contenu avant le marqueur
+    n_after   : nombre maximum de lignes de contenu après le marqueur
+    """
+    import re as _re
+
+    lines = md_text.split('\n')
+
+    # Localiser la ligne du marqueur (match partiel sur img_path)
+    target = f'[FIGURE_ECA: {img_path}'
+    marker_idx = next((i for i, l in enumerate(lines) if target in l), None)
+    if marker_idx is None:
+        return ""
+
+    # Détecteur de frontière de page — STOP (ne pas traverser)
+    # On stoppe la collecte dès qu'une balise === PAGE N === ou === END PAGE N ===
+    # est rencontrée : le contexte utile est celui de la MÊME page que le marqueur.
+    _page_boundary = _re.compile(r'^===\s*(END\s+)?PAGE\s+\d+\s*===\s*$')
+
+    def _is_content(line):
+        s = line.strip()
+        return (bool(s)
+                and not _page_boundary.match(s)
+                and not s.startswith('[FIGURE_ECA:'))
+
+    # Lignes avant — s'arrêter à la frontière de page (⛔ ne pas traverser)
+    before = []
+    i = marker_idx - 1
+    while i >= 0 and len(before) < n_before:
+        if _page_boundary.match(lines[i].strip()):
+            break      # frontière de page atteinte — arrêt immédiat
+        if _is_content(lines[i]):
+            before.insert(0, lines[i].strip())
+        i -= 1
+
+    # Lignes après — même contrainte de frontière
+    after = []
+    i = marker_idx + 1
+    while i < len(lines) and len(after) < n_after:
+        if _page_boundary.match(lines[i].strip()):
+            break      # frontière de page atteinte — arrêt immédiat
+        if _is_content(lines[i]):
+            after.append(lines[i].strip())
+        i += 1
+
+    return '\n'.join(before + after)
+```
+
 ### 2.2 Démarrer le serveur HTTP éphémère
 
 ```bash
@@ -387,7 +460,7 @@ playwright__browser_evaluate(
 )
 # Si False → log WARNING, conserver le marqueur original, marquer tâche ⚠️, passer au suivant
 
-# f. Screenshot pleine page → Claude Vision analyse avec prompt ciblé graphiques
+# f. Screenshot pleine page → Claude Vision analyse avec prompt contextualisé (ENG-107)
 # ⛔ OBLIGATION : appeler playwright__browser_take_screenshot avec fullPage=true
 #    (paramètre OBLIGATOIRE — ne pas omettre même si la fenêtre semble complète).
 #    Sans fullPage=true, la capture est tronquée en mode headed si H > résolution écran.
@@ -395,7 +468,32 @@ playwright__browser_evaluate(
 # Appel EXACT à effectuer (aucune variation acceptée) :
 playwright__browser_take_screenshot(fullPage=true, filename="eca-vision-current.png")
 
+→ Extraire le contexte textuel pdfminer adjacent au marqueur courant (ENG-107) :
+
+context = extract_surrounding_context(md_text, img_path)
+# img_path = valeur de la variable issue de parsed[] pour ce marqueur
+# ex. "corpus/img/05-building-regulations-2010/page_004.png"
+
 → Prompt Vision obligatoire (à formuler explicitement dans le message à Claude) :
+
+  Si context non vide (cas nominal — Pattern A/B/C) :
+
+  "Cette image est extraite d'une norme technique. Le texte pdfminer extrait
+   autour de cette image est disponible ci-dessous.
+
+   SURROUNDING TEXT ({CONTEXT_LINES_BEFORE} lignes avant / {CONTEXT_LINES_AFTER} lignes après) :
+   ---
+   {context}
+   ---
+
+   TASK : Décris UNIQUEMENT ce que l'image AJOUTE au-delà du texte adjacent ci-dessus.
+   Concentre-toi sur : valeurs numériques annotées sur le schéma, dimensions cotées
+   (Hp, t₁, t₂, h, w…), identifiants alphanumériques non définis dans le texte,
+   relations spatiales, contraintes structurelles visuelles.
+   Si l'image ne contient aucune information nouvelle par rapport au texte adjacent
+   (redondance totale ou texte seul sans élément graphique) → réponds uniquement : NO_FIGURE"
+
+  Si context vide (aucun texte pdfminer adjacent trouvé — page isolée) :
 
   "Cette image est une page d'une norme technique. Le texte de la page a déjà été extrait
    séparément — ne pas le retranscrire.
@@ -508,3 +606,6 @@ chorus-markdown <sandbox> corpus/sources/<pdf-file> corpus/<slug>-eca-vision.md 
 | Playwright en mode headed | Fenêtre tronquée si H > résolution écran physique | Forcer `--headless` dans `~/.config/eca/config.json` → contrainte écran supprimée |
 | Vision retranscrit le texte de la page | Contenu redondant avec pdfminer | ⛔ Prompt Phase 2.5f obligatoire : "ne pas retranscrire le texte, graphiques uniquement" |
 | Page texte passe le seuil densité | Marqueur `[FIGURE_ECA:]` inutile envoyé à Vision | Vision répond `NO_FIGURE` → marqueur supprimé proprement (Phase 2.5g) |
+| Pattern C — table + prose (image = redondance totale) | Vision re-décrit des valeurs déjà capturées par pdfminer | ⛔ Prompt contextualisé ENG-107 : "SURROUNDING TEXT" adjacent → Vision répond `NO_FIGURE` → marqueur supprimé |
+| Contexte extrait vide (page isolée en début de section) | `extract_surrounding_context()` retourne `""` | Fallback automatique vers le prompt original sans bloc `SURROUNDING TEXT` (Phase 2.5f) |
+| Marqueur introuvable dans md_text (`img_path` mal formé) | `extract_surrounding_context()` retourne `""` silencieusement | Vérifier que `img_path` correspond exactement au chemin dans le marqueur (sans espace de trop) |
