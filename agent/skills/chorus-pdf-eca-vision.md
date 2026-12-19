@@ -252,6 +252,13 @@ with pdfplumber.open(PDF_PATH) as pdf_doc:
                         c = cell.strip()
                         if c:
                             table_texts.add(c)
+        # ⚠️ Gap vs --hybrid (C1/C2) : --hybrid utilise assemble_page() avec test
+        # bbox 2D (Y-overlap pdfplumber→pdfminer coords) pour supprimer les fragments
+        # pdfminer dans la bbox du tableau. Ici : déduplication exact string match
+        # (table_texts set) — moins précise. Fragment avec formatage légèrement
+        # différent peut passer. Surveiller via chorus-markdown §2.2 (pipe table
+        # count vs source). Acceptable en pratique : pdfminer et pdfplumber extraient
+        # généralement les mêmes chaînes pour les cellules tabulaires.
 
         # §1.4d — Fallback borderless (pdftotext -layout — ENG-109)
         # Activé uniquement si has_table=False ET borderless_table_suspect=True
@@ -708,6 +715,16 @@ chorus-markdown <sandbox> corpus/sources/<pdf-file> corpus/<slug>-eca-vision.md 
 ```
 
 Le rapport est écrit dans `workspace/reports/markdown-check-<slug>-eca-vision.md`.
+
+**Seuil ratio mots spécifique `--eca-vision` (identique à `--hybrid`) :**
+
+| Situation | Seuil accepté | Comportement |
+|---|---|---|
+| Ratio ≤ 1.30 | ✅ Normal | Aucune alerte |
+| 1.30 < ratio ≤ **1.80** | ℹ️ Normal en mode vision | Afficher `ℹ️ Ratio Xn — normal en mode eca-vision (descriptions vision Claude incluses)` — **ne pas traiter comme ❌** |
+| Ratio > 1.80 | ⚠️ Suspect | Vérifier duplication/hallucination Claude |
+
+**Justification :** les blocs `[FIGURE N — ...]...[END FIGURE N]` ajoutés en Phase 2 augmentent mécaniquement le compte de mots du `.md` par rapport au texte pdfminer seul. Un ratio entre 1.30 et 1.80 est **attendu** et ne signale pas un défaut d'extraction.
 
 ---
 
