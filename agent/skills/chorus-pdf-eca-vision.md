@@ -206,10 +206,7 @@ for pdata in vision_pages:
             continue
 
     w, h = png_dimensions(img_path)
-    # viewport_height cappé à 800 — ⛔ ne jamais utiliser h comme hauteur viewport
-    # en mode headed (fenêtre cappée par l'OS à la résolution écran physique).
-    # fullPage=True dans le screenshot compensera le contenu sous les 800px.
-    manifest[img_name] = {"page": pnum, "width": w, "height": h, "viewport_height": 800}
+    manifest[img_name] = {"page": pnum, "width": w, "height": h}
     print(f"  p{pnum:03d} → {img_name} ({w}×{h})")
 
 MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -374,12 +371,8 @@ img_name = Path(img_path).name          # ex: "page_016.png"
 W = manifest[img_name]["width"]
 H = manifest[img_name]["height"]
 
-# b. Redimensionner le viewport — lire viewport_height depuis le manifest (jamais height)
-# ⛔ Ne PAS utiliser manifest[img]["height"] comme hauteur viewport en mode headed :
-#    si height > résolution écran physique (ex. 1754 > 1440), la fenêtre est tronquée.
-# manifest[img]["viewport_height"] est toujours 800 (cappé en Phase 1).
-VH = manifest[img_name]["viewport_height"]   # toujours 800
-playwright__browser_resize(W, VH)
+# b. Redimensionner le viewport aux dimensions exactes de l'image (headless — pas de contrainte écran)
+playwright__browser_resize(W, H)
 
 # c. Mettre à jour view.html : src = img_name
 #    (eca__edit_file sur corpus/img/<slug>/view.html — remplacer src="")
@@ -512,6 +505,6 @@ chorus-markdown <sandbox> corpus/sources/<pdf-file> corpus/<slug>-eca-vision.md 
 | `LTFigure` bbox = page entière | PDF à Form XObjects → `LTFigure` ratio=1.00 sur chaque page → inutilisable | ⛔ Ne pas utiliser `LTFigure` bbox pour la détection — utiliser la densité `LTTextBox` (Phase 1a) |
 | `TEXT_DENSITY_THRESHOLD` trop bas | Pages mixtes (texte + diagramme) exclues de la vision | Ajuster le seuil — défaut 50 convient aux normes techniques ; hausser pour corpora très denses |
 | `pdftoppm` sur **toutes** les pages | Comportement `--images` (toutes pages en PNG) | ⛔ `pdftoppm` uniquement sur `vision_pages` (n_texts ≤ seuil) — Phase 1b |
-| Viewport H = dimensions image (ex. 1754px) en mode headed | Fenêtre tronquée si H > résolution écran (ex. 1440px) → capture silencieusement incomplète | ⛔ `playwright__browser_resize(W, 800)` + `fullPage=True` — hauteur viewport fixe safe, scroll géré par fullPage (Phase 2.5b/f) |
+| Playwright en mode headed | Fenêtre tronquée si H > résolution écran physique | Forcer `--headless` dans `~/.config/eca/config.json` → contrainte écran supprimée |
 | Vision retranscrit le texte de la page | Contenu redondant avec pdfminer | ⛔ Prompt Phase 2.5f obligatoire : "ne pas retranscrire le texte, graphiques uniquement" |
 | Page texte passe le seuil densité | Marqueur `[FIGURE_ECA:]` inutile envoyé à Vision | Vision répond `NO_FIGURE` → marqueur supprimé proprement (Phase 2.5g) |
