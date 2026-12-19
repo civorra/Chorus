@@ -7,97 +7,18 @@
 ## Vue d'ensemble
 
 Mode `--eca-vision` : extraction des pages PDF en PNG via `pdftoppm` (Phase 1 — zéro API call),
-puis analyse visuelle via la session ECA active (Playwright MCP + Claude Vision, Phase 2).
+puis analyse visuelle via `eca__view_image` (outil natif ECA, Phase 2 — ENG-110 Phase A).
 
 **Contraintes :**
 - ⛔ Images déposées dans `corpus/img/<slug>/` — jamais dans `$HOME` ni le workspace root.
-- ⛔ Dimensions de page lues dynamiquement depuis chaque PNG (header PNG via `struct`) — jamais codées en dur.
-- ⛔ Serveur HTTP éphémère arrêté immédiatement après Phase 2.
 - ⛔ Blocs de **5 images maximum** par tour ECA — `eca__task` obligatoire pour tracker.
 - ⛔ `--eca-vision` est toujours **explicite** — jamais auto-détecté par Phase 0.0.
+- ⛔ Ne jamais utiliser `playwright__browser_navigate` / `playwright__browser_take_screenshot`
+  comme chemin d'accès à Vision — `eca__view_image` est l'outil natif, sans prérequis.
 
 Sortie : `corpus/<slug>-eca-vision.md`
 
 ---
-
-## Phase 0.1 — Gate playwright-mcp
-
-> ⛔ HARD STOP si le service playwright-mcp est inaccessible — Phase 1 ne démarre pas.
-
-```bash
-# Depuis le container Docker (réseau interne) :
-curl -s --max-time 5 \
-  -H "Content-Type: application/json" \
-  -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"chorus-pdf-gate","version":"1.0"}}}' \
-  http://playwright-mcp:3004/mcp 2>/dev/null | grep -q "serverInfo" && echo "MCP_OK" || echo "MCP_FAIL"
-
-# Fallback hôte (hors Docker) :
-curl -s --max-time 5 \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"chorus-pdf-gate","version":"1.0"}}}' \
-  http://localhost:3004/mcp 2>/dev/null | grep -q "serverInfo" && echo "MCP_OK" || echo "MCP_FAIL"
-```
-
-- `MCP_OK` → continuer vers Phase 0.1b (test lancement browser).
-- `MCP_FAIL` → ⛔ HARD STOP :
-  ```
-  [chorus-pdf] --eca-vision requiert le service playwright-mcp (WEB-067).
-  Vérifier : docker compose up -d playwright-mcp
-  Ou utiliser --hybrid / --auto avec ANTHROPIC_API_KEY.
-  ```
-
-### Phase 0.1b — Test lancement browser (gate complémentaire)
-
-> ⛔ **NE PAS tenter `npx playwright install …` dans le container eca-server** — ce
-> container n'a pas de browser et le téléchargement timeoutera (120s+), ce qui déclenche
-> un DONE prématuré dans le terminal webapp.
->
-> Tester à la place via un appel MCP réel (browser_navigate vers une URL data:) :
-
-```
-browser_navigate("data:text/html,<p>gate</p>")
-```
-
-- Succès (pas d'erreur `distribution … is not found`) → ✅ `BROWSER_OK` :
-  ```
-  playwright__browser_navigate("about:blank")   ← reset immédiat — purge l'onglet du gate test
-  ```
-  Puis continuer Phase 0.2.
-- Erreur `distribution … is not found` ou `is not installed` ou similaire → ⛔ HARD STOP :
-  ```
-  [chorus-pdf] playwright-mcp répond mais le browser ne peut pas se lancer.
-  Vérifier : docker compose build --no-cache playwright-mcp && docker compose up -d playwright-mcp
-  ```
-  ⛔ Ne pas suggérer `--auto` / `--hybrid` — tout fallback automatique est interdit ici.
-  ⛔ Ne pas basculer automatiquement même si une API key semble disponible.
-
-**⛔ Ne JAMAIS appeler `eca__shell_command("npx playwright install …")` depuis eca-server
-comme workaround — ce n'est pas le bon container. Le browser doit être dans playwright-mcp.**
-
-**⛔ Ne JAMAIS exécuter `eca__shell_command` pour diagnostiquer les chemins browser
-(ex. `ls /root/.cache/ms-playwright/`) — ce chemin est dans eca-server, hors scope.**
-
----
-
-## Phase 0.2 — Vérification capacité vision du modèle actif
-
-| Famille modèle détectée | Vision | Action |
-|---|---|---|
-| `claude` (toute version ≥ 3) | ✅ | continuer |
-| `gpt-4o` | ✅ | continuer |
-| modèle inconnu / non listé | ⚠️ | test préalable (ci-dessous) |
-| modèle texte-only connu | ❌ | WARN + proposer fallback |
-
-**Test préalable si modèle inconnu :**
-```
-playwright__browser_navigate("data:text/html,<h1 style='color:red'>vision-test-ENG106</h1>")
-playwright__browser_take_screenshot()
-→ demander à Claude de décrire ce qu'il voit
-→ si réponse contient "rouge" ou "red" ou "h1" → vision_ok = True
-→ sinon → WARN "Vision indisponible pour ce modèle"
-   proposer : continuer (risque) | basculer --text | utiliser ANTHROPIC_API_KEY
-```
 
 ---
 
@@ -349,19 +270,13 @@ Vérifier après exécution :
 
 ---
 
-## Phase 2 — Analyse ECA (session courante — vision forfait)
-
-> ⛔ **Interdictions absolues en Phase 2 :**
-> - **Aucun état "verrouillé" n'existe** dans playwright-mcp. Ne jamais inférer
->   un verrou depuis un onglet résiduel du gate test (Phase 0.1b) ou depuis tout
->   autre état perçu de la session ECA. Appeler `playwright__browser_navigate`
->   directement — c'est lui qui dit si ça marche ou non.
-> - **`eca__view_image` n'existe pas** — ne jamais l'utiliser comme fallback.
-> - **Aucun fallback alternatif** (ni `eca__view_image`, ni `eca__shell_command`,
->   ni vision locale) — si playwright échoue, signaler l'erreur exacte et s'arrêter.
+## Phase 2 — Analyse ECA (session courante — vision via eca__view_image)
 
 > La session ECA reprend la main. Chaque marqueur `[FIGURE_ECA:]` est remplacé
-> par une description visuelle générée par Claude Vision via Playwright MCP.
+> par une description visuelle générée via `eca__view_image` (outil natif ECA — ENG-110).
+> ⛔ Blocs de **5 images maximum** par tour ECA — `eca__task` obligatoire pour tracker.
+> ⛔ Ne jamais utiliser `playwright__browser_navigate` / `playwright__browser_take_screenshot`
+>   en Phase 2 — ces outils ne sont plus le chemin d'accès à la vision pour `--eca-vision`.
 
 ### 2.1 Lire le manifest et recenser les marqueurs
 
@@ -495,39 +410,7 @@ def extract_surrounding_context(md_text, img_path,
     return '\n'.join(before + after)
 ```
 
-### 2.2 Démarrer le serveur HTTP éphémère
-
-```bash
-# Trouver un port libre
-PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('',0)); print(s.getsockname()[1]); s.close()")
-
-# Démarrer le serveur depuis corpus/img/<slug>/
-python3 -m http.server $PORT --directory "$SANDBOX/corpus/img/$SLUG/" &
-IMG_SERVER_PID=$!
-echo "[chorus-pdf eca-vision] serveur HTTP PID=$IMG_SERVER_PID port=$PORT"
-sleep 1  # attendre que le serveur soit prêt
-```
-
-### 2.3 Créer la page HTML wrapper
-
-Écrire `corpus/img/<slug>/view.html` :
-
-```html
-<!DOCTYPE html>
-<html>
-<head>
-<meta charset="utf-8">
-<style>
-* { margin:0; padding:0; box-sizing:border-box; }
-html, body { width:100%; height:100%; background:#fff; }
-img#p { display:block; width:100%; height:auto; }
-</style>
-</head>
-<body><img id="p" src="" alt=""></body>
-</html>
-```
-
-### 2.4 Planifier avec eca__task (obligatoire)
+### 2.2 Planifier avec eca__task (obligatoire)
 
 Créer un plan `eca__task` avec **une tâche par marqueur** :
 ```
@@ -536,49 +419,27 @@ T02 — page-007.png (page 7)  → pending
 ...
 ```
 
-### 2.5 Traiter par blocs de 5 marqueurs maximum
+### 2.3 Traiter par blocs de 5 marqueurs maximum — eca__view_image
 
 > ⛔ **Maximum 5 images par tour ECA** — évite l'explosion de contexte LLM.
 
 Pour chaque marqueur (en ordre, blocs de 5) :
 
 ```
-# a. Lire les dimensions + densité de texte depuis le manifest
+# a. Lire la densité de texte depuis le manifest
 img_name = Path(img_path).name          # ex: "page_016.png"
-W        = manifest[img_name]["width"]
-H        = manifest[img_name]["height"]
-n_texts  = manifest[img_name].get("n_texts", 50)   # défaut 50 si ancien manifest (sans ENG-108)
+n_texts  = manifest[img_name].get("n_texts", 50)   # défaut 50 si ancien manifest
 
-# b. Redimensionner le viewport aux dimensions exactes de l'image (headless — pas de contrainte écran)
-playwright__browser_resize(W, H)
-
-# c. Mettre à jour view.html : src = img_name
-#    (eca__edit_file sur corpus/img/<slug>/view.html — remplacer src="")
-
-# d. Naviguer vers le wrapper
-playwright__browser_navigate("http://localhost:<PORT>/view.html")
-playwright__browser_wait_for(2)
-
-# e. Vérifier le rendu (guard)
-playwright__browser_evaluate(
-  "() => { const i=document.querySelector('#p'); return i && i.complete && i.naturalWidth > 0; }"
-)
-# Si False → log WARNING, conserver le marqueur original, marquer tâche ⚠️, passer au suivant
-
-# f. Screenshot pleine page → Claude Vision analyse avec prompt contextualisé (ENG-107)
-# ⛔ OBLIGATION : appeler playwright__browser_take_screenshot avec fullPage=true
-#    (paramètre OBLIGATOIRE — ne pas omettre même si la fenêtre semble complète).
-#    Sans fullPage=true, la capture est tronquée en mode headed si H > résolution écran.
-#
-# Appel EXACT à effectuer (aucune variation acceptée) :
-playwright__browser_take_screenshot(fullPage=true, filename="eca-vision-current.png")
-
-→ Calculer la fenêtre adaptive + extraire le contexte (ENG-107/108) :
-
+# b. Calculer la fenêtre adaptive + extraire le contexte (ENG-107/108)
 n_before, n_after = adaptive_context_window(n_texts)
 context = extract_surrounding_context(md_text, img_path, n_before, n_after)
 # img_path = valeur de la variable issue de parsed[] pour ce marqueur
 # ex. "corpus/img/05-building-regulations-2010/page_004.png"
+
+# c. Appeler eca__view_image avec le chemin absolu de l'image
+#    Le chemin absolu est SANDBOX + "/" + img_path
+#    ex. "/chorus/engine/sandboxes/05-building-regulations-2010/corpus/img/05-building/page_004.png"
+eca__view_image(path="<SANDBOX>/<img_path>")
 
 → Prompt Vision obligatoire (à formuler explicitement dans le message à Claude) :
 
@@ -593,9 +454,12 @@ context = extract_surrounding_context(md_text, img_path, n_before, n_after)
    ---
 
    TASK : Décris UNIQUEMENT ce que l'image AJOUTE au-delà du texte adjacent ci-dessus.
-   Concentre-toi sur : valeurs numériques annotées sur le schéma, dimensions cotées
-   (Hp, t₁, t₂, h, w…), identifiants alphanumériques non définis dans le texte,
-   relations spatiales, contraintes structurelles visuelles.
+   Ne pas décrire le texte visible dans l'image — il a déjà été extrait par pdfminer
+   et figure dans le contexte adjacent.
+   Concentre-toi UNIQUEMENT sur les éléments graphiques : formes géométriques, cotes,
+   flèches, légendes de diagramme, relations visuelles, valeurs numériques annotées
+   sur le schéma, dimensions cotées (Hp, t₁, t₂, h, w…), identifiants alphanumériques
+   non définis dans le texte, contraintes structurelles visuelles.
    Si l'image ne contient aucune information nouvelle par rapport au texte adjacent
    (redondance totale ou texte seul sans élément graphique) → réponds uniquement : NO_FIGURE"
 
@@ -608,16 +472,16 @@ context = extract_surrounding_context(md_text, img_path, n_before, n_after)
    Si la page ne contient AUCUN élément graphique (texte seul, liste, prose), réponds
    uniquement : NO_FIGURE"
 
-# g. Si réponse = "NO_FIGURE" (ou variante : "no figure", "NO FIGURE", vide < 5 mots)
+# d. Si réponse = "NO_FIGURE" (ou variante : "no figure", "NO FIGURE", vide < 5 mots)
 #    → supprimer le marqueur du .md (pas de remplacement)
 #    → marquer tâche SKIP dans eca__task
 #    → logger : "[eca-vision] p<N> → NO_FIGURE (page texte détectée a posteriori)"
 
-# h. Sinon → générer la description structurée (voir format ci-dessous)
+# e. Sinon → générer la description structurée (voir format ci-dessous)
 #    → remplacer le marqueur dans le .md :
 #       [FIGURE_ECA: ...] → [FIGURE N — <titre>]\n<description>\n[END FIGURE N]
 
-# i. Marquer tâche DONE dans eca__task
+# f. Marquer tâche DONE dans eca__task
 ```
 
 ### 2.6 Format de sortie — description visuelle
@@ -650,17 +514,6 @@ IDENTIFIERS: ["<id1>", "<id2>", ...]
 **Cas 3 — Description vide ou < 5 mots** (image illisible, erreur rendu) :
 → NE PAS supprimer le marqueur. Remplacer par :
 `[FIGURE: description non disponible — vérification manuelle requise | <chemin PNG>]`
-
-### 2.7 Arrêter le serveur HTTP et nettoyer
-
-```bash
-kill $IMG_SERVER_PID
-echo "[chorus-pdf eca-vision] serveur HTTP arrêté"
-```
-
-> Les PNGs dans `corpus/img/<slug>/` sont conservés (utiles pour re-runs partiels
-> et pour `chorus-markdown` validation). Le script `extract-pdf-<slug>-eca-vision.py`
-> peut être supprimé.
 
 ---
 
@@ -772,19 +625,15 @@ Le rapport est écrit dans `workspace/reports/markdown-check-<slug>-eca-vision.m
 
 | Pitfall | Symptôme | Fix |
 |---|---|---|
-| `file://` bloqué dans Playwright | `Error: Access to "file:" protocol is blocked` | Toujours servir via HTTP (Phase 2.2) |
-| Dimensions codées en dur | Mauvais viewport (crop ≠ page entière, format variable) | Lire dimensions du **crop** depuis manifest (Phase 2.5a) |
+| Chemin absolu incorrect pour `eca__view_image` | `file not found` ou description vide | Le chemin doit être absolu : `<SANDBOX>/<img_path>` — ex. `/chorus/engine/sandboxes/05-building/corpus/img/<slug>/page_004.png` |
 | Images dans `$HOME` ou workspace root | Pollution des répertoires utilisateur | Toujours `corpus/img/<slug>/` (Phase 1.1) |
-| Port HTTP déjà utilisé | `OSError: [Errno 98] Address already in use` | Détecter port libre via `socket.bind(('',0))` (Phase 2.2) |
-| Bloc > 5 images par tour | Explosion contexte LLM, timeout | ⛔ Max 5 par bloc, `eca__task` obligatoire (Phase 2.5) |
-| `img.complete = False` au screenshot | Image non chargée → description vide | Guard `playwright__browser_evaluate` + `wait_for(2)` (Phase 2.5e) |
+| Bloc > 5 images par tour | Explosion contexte LLM, timeout | ⛔ Max 5 par bloc, `eca__task` obligatoire (Phase 2.3) |
 | PDF sans figures (texte pur) | 0 marqueurs `[FIGURE_ECA:]` | Normal — sortie = texte pdfminer uniquement, naming `-eca-vision.md` conservé |
 | `LTFigure` bbox = page entière | PDF à Form XObjects → `LTFigure` ratio=1.00 sur chaque page → inutilisable | ⛔ Ne pas utiliser `LTFigure` bbox pour la détection — utiliser la densité `LTTextBox` (Phase 1a) |
 | `TEXT_DENSITY_THRESHOLD` trop bas | Pages mixtes (texte + diagramme) exclues de la vision | Ajuster le seuil — défaut 50 convient aux normes techniques ; hausser pour corpora très denses |
 | `pdftoppm` sur **toutes** les pages | Comportement `--images` (toutes pages en PNG) | ⛔ `pdftoppm` uniquement sur `vision_pages` (n_texts ≤ seuil) — Phase 1b |
-| Playwright en mode headed | Fenêtre tronquée si H > résolution écran physique | Forcer `--headless` dans `~/.config/eca/config.json` → contrainte écran supprimée |
-| Vision retranscrit le texte de la page | Contenu redondant avec pdfminer | ⛔ Prompt Phase 2.5f obligatoire : "ne pas retranscrire le texte, graphiques uniquement" |
-| Page texte passe le seuil densité | Marqueur `[FIGURE_ECA:]` inutile envoyé à Vision | Vision répond `NO_FIGURE` → marqueur supprimé proprement (Phase 2.5g) |
+| Vision retranscrit le texte de la page | Contenu redondant avec pdfminer | ⛔ Prompt Phase 2.3 obligatoire : "Ne pas décrire le texte visible — graphiques UNIQUEMENT" |
+| Page texte passe le seuil densité | Marqueur `[FIGURE_ECA:]` inutile envoyé à Vision | Vision répond `NO_FIGURE` → marqueur supprimé proprement (Phase 2.3d) |
 | Pattern C — table + prose (image = redondance totale) | Vision re-décrit des valeurs déjà capturées par pdfminer | ⛔ Prompt contextualisé ENG-107 : "SURROUNDING TEXT" adjacent → Vision répond `NO_FIGURE` → marqueur supprimé |
-| Contexte extrait vide (page isolée en début de section) | `extract_surrounding_context()` retourne `""` | Fallback automatique vers le prompt original sans bloc `SURROUNDING TEXT` (Phase 2.5f) |
+| Contexte extrait vide (page isolée en début de section) | `extract_surrounding_context()` retourne `""` | Fallback automatique vers le prompt original sans bloc `SURROUNDING TEXT` (Phase 2.3) |
 | Marqueur introuvable dans md_text (`img_path` mal formé) | `extract_surrounding_context()` retourne `""` silencieusement | Vérifier que `img_path` correspond exactement au chemin dans le marqueur (sans espace de trop) |
