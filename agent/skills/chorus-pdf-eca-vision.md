@@ -59,18 +59,24 @@ curl -s --max-time 5 \
 browser_navigate("data:text/html,<p>gate</p>")
 ```
 
-- Succès (pas d'erreur `distribution … is not found`) → ✅ `BROWSER_OK` → continuer Phase 0.2.
-- Erreur `Chromium distribution 'chrome' is not found` ou similaire → ⛔ HARD STOP :
+- Succès (pas d'erreur `distribution … is not found`) → ✅ `BROWSER_OK` :
+  ```
+  playwright__browser_navigate("about:blank")   ← reset immédiat — purge l'onglet du gate test
+  ```
+  Puis continuer Phase 0.2.
+- Erreur `distribution … is not found` ou `is not installed` ou similaire → ⛔ HARD STOP :
   ```
   [chorus-pdf] playwright-mcp répond mais le browser ne peut pas se lancer.
-  Cause probable : --browser chromium absent du service playwright-mcp.
-  Vérifier docker-compose.yml : npx @playwright/mcp --browser chromium
-  Puis : docker compose up -d --no-build playwright-mcp
-  Ou utiliser --hybrid / --auto avec ANTHROPIC_API_KEY.
+  Vérifier : docker compose build --no-cache playwright-mcp && docker compose up -d playwright-mcp
   ```
+  ⛔ Ne pas suggérer `--auto` / `--hybrid` — tout fallback automatique est interdit ici.
+  ⛔ Ne pas basculer automatiquement même si une API key semble disponible.
 
 **⛔ Ne JAMAIS appeler `eca__shell_command("npx playwright install …")` depuis eca-server
 comme workaround — ce n'est pas le bon container. Le browser doit être dans playwright-mcp.**
+
+**⛔ Ne JAMAIS exécuter `eca__shell_command` pour diagnostiquer les chemins browser
+(ex. `ls /root/.cache/ms-playwright/`) — ce chemin est dans eca-server, hors scope.**
 
 ---
 
@@ -344,6 +350,15 @@ Vérifier après exécution :
 ---
 
 ## Phase 2 — Analyse ECA (session courante — vision forfait)
+
+> ⛔ **Interdictions absolues en Phase 2 :**
+> - **Aucun état "verrouillé" n'existe** dans playwright-mcp. Ne jamais inférer
+>   un verrou depuis un onglet résiduel du gate test (Phase 0.1b) ou depuis tout
+>   autre état perçu de la session ECA. Appeler `playwright__browser_navigate`
+>   directement — c'est lui qui dit si ça marche ou non.
+> - **`eca__view_image` n'existe pas** — ne jamais l'utiliser comme fallback.
+> - **Aucun fallback alternatif** (ni `eca__view_image`, ni `eca__shell_command`,
+>   ni vision locale) — si playwright échoue, signaler l'erreur exacte et s'arrêter.
 
 > La session ECA reprend la main. Chaque marqueur `[FIGURE_ECA:]` est remplacé
 > par une description visuelle générée par Claude Vision via Playwright MCP.
