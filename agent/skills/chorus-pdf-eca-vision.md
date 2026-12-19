@@ -206,7 +206,10 @@ for pdata in vision_pages:
             continue
 
     w, h = png_dimensions(img_path)
-    manifest[img_name] = {"page": pnum, "width": w, "height": h}
+    # viewport_height cappé à 800 — ⛔ ne jamais utiliser h comme hauteur viewport
+    # en mode headed (fenêtre cappée par l'OS à la résolution écran physique).
+    # fullPage=True dans le screenshot compensera le contenu sous les 800px.
+    manifest[img_name] = {"page": pnum, "width": w, "height": h, "viewport_height": 800}
     print(f"  p{pnum:03d} → {img_name} ({w}×{h})")
 
 MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -371,12 +374,12 @@ img_name = Path(img_path).name          # ex: "page_016.png"
 W = manifest[img_name]["width"]
 H = manifest[img_name]["height"]
 
-# b. Redimensionner le viewport — largeur = image, hauteur = safe (800px)
-# ⛔ Ne PAS utiliser H comme hauteur viewport en mode headed :
-#    si H > résolution écran physique (ex. 1754 > 1440), la fenêtre est tronquée
-#    et la capture est silencieusement incomplète.
-# Fix : viewport hauteur fixe "safe" (800px suffit), fullPage=true pour la capture.
-playwright__browser_resize(W, 800)
+# b. Redimensionner le viewport — lire viewport_height depuis le manifest (jamais height)
+# ⛔ Ne PAS utiliser manifest[img]["height"] comme hauteur viewport en mode headed :
+#    si height > résolution écran physique (ex. 1754 > 1440), la fenêtre est tronquée.
+# manifest[img]["viewport_height"] est toujours 800 (cappé en Phase 1).
+VH = manifest[img_name]["viewport_height"]   # toujours 800
+playwright__browser_resize(W, VH)
 
 # c. Mettre à jour view.html : src = img_name
 #    (eca__edit_file sur corpus/img/<slug>/view.html — remplacer src="")
