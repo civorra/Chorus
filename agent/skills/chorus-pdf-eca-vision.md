@@ -206,7 +206,8 @@ for pdata in vision_pages:
             continue
 
     w, h = png_dimensions(img_path)
-    manifest[img_name] = {"page": pnum, "width": w, "height": h}
+    manifest[img_name] = {"page": pnum, "width": w, "height": h,
+                          "n_texts": pdata["n_texts"]}   # ENG-108 — densité pour adaptive_context_window
     print(f"  p{pnum:03d} → {img_name} ({w}×{h})")
 
 MANIFEST.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -326,9 +327,43 @@ print(f"{len(parsed)} marqueurs FIGURE_ECA à traiter")
 > dans le texte normatif, au lieu d'une description aveugle générique.
 
 ```python
-# ── Constantes de fenêtre de contexte (ENG-107) ──────────────────────────────
-CONTEXT_LINES_BEFORE = 20   # lignes pdfminer à injecter AVANT le marqueur [FIGURE_ECA:]
-CONTEXT_LINES_AFTER  = 10   # lignes pdfminer à injecter APRÈS le marqueur
+# ── Fenêtre de contexte — Option 1 : paramètres CLI (ENG-108) ────────────────
+# Transmis via variables d'environnement injectées par chorus-pdf.md avant la Phase 2.
+# Si absentes → valeurs par défaut (non-régression garantie).
+# CHORUS_CTX_BEFORE_EXPLICIT=1 indique que l'opérateur a fourni --context-before explicitement
+# (désactive l'adaptation automatique Option 3).
+CONTEXT_LINES_BEFORE = int(os.environ.get("CHORUS_CTX_BEFORE", "20"))
+CONTEXT_LINES_AFTER  = int(os.environ.get("CHORUS_CTX_AFTER",  "10"))
+_CTX_EXPLICIT        = os.environ.get("CHORUS_CTX_BEFORE_EXPLICIT", "0") == "1"
+
+
+# ── Option 3 : fenêtre adaptative par densité de texte (ENG-108) ─────────────
+def adaptive_context_window(n_texts,
+                             cli_before=CONTEXT_LINES_BEFORE,
+                             cli_after=CONTEXT_LINES_AFTER):
+    """Moduler la fenêtre de contexte selon la densité de texte de la page.
+
+    Si l'opérateur a fourni --context-before / --context-after explicitement
+    (CHORUS_CTX_BEFORE_EXPLICIT=1), les valeurs CLI priment sans adaptation.
+
+    Seuils calibrés sur normes techniques UK/FR (ENG-107) :
+      > 80 LTTextBox : page très dense (TOC, article détaillé) → contexte ciblé
+      < 20 LTTextBox : page légère (peu de texte, diagramme dominant) → fenêtre élargie
+      nominal        : valeurs CLI / défaut inchangées
+
+    Parameters
+    ----------
+    n_texts    : nombre de LTTextBox sur la page (depuis manifest["n_texts"])
+    cli_before : valeur CONTEXT_LINES_BEFORE (CLI ou défaut 20)
+    cli_after  : valeur CONTEXT_LINES_AFTER  (CLI ou défaut 10)
+    """
+    if _CTX_EXPLICIT:
+        return cli_before, cli_after   # CLI explicite → pas d'adaptation
+    if n_texts > 80:
+        return 10, 5    # dense : réduire le bruit inter-figures
+    if n_texts < 20:
+        return 30, 15   # légère : élargir pour capturer les clauses référencées
+    return cli_before, cli_after
 
 
 def extract_surrounding_context(md_text, img_path,
@@ -439,10 +474,11 @@ T02 — page-007.png (page 7)  → pending
 Pour chaque marqueur (en ordre, blocs de 5) :
 
 ```
-# a. Lire les dimensions de la page depuis le manifest
+# a. Lire les dimensions + densité de texte depuis le manifest
 img_name = Path(img_path).name          # ex: "page_016.png"
-W = manifest[img_name]["width"]
-H = manifest[img_name]["height"]
+W        = manifest[img_name]["width"]
+H        = manifest[img_name]["height"]
+n_texts  = manifest[img_name].get("n_texts", 50)   # défaut 50 si ancien manifest (sans ENG-108)
 
 # b. Redimensionner le viewport aux dimensions exactes de l'image (headless — pas de contrainte écran)
 playwright__browser_resize(W, H)
@@ -468,9 +504,10 @@ playwright__browser_evaluate(
 # Appel EXACT à effectuer (aucune variation acceptée) :
 playwright__browser_take_screenshot(fullPage=true, filename="eca-vision-current.png")
 
-→ Extraire le contexte textuel pdfminer adjacent au marqueur courant (ENG-107) :
+→ Calculer la fenêtre adaptive + extraire le contexte (ENG-107/108) :
 
-context = extract_surrounding_context(md_text, img_path)
+n_before, n_after = adaptive_context_window(n_texts)
+context = extract_surrounding_context(md_text, img_path, n_before, n_after)
 # img_path = valeur de la variable issue de parsed[] pour ce marqueur
 # ex. "corpus/img/05-building-regulations-2010/page_004.png"
 
