@@ -92,7 +92,16 @@ Créer `$SANDBOX/agent/extract-pdf-<slug>-eca-vision.py` avec le contenu suivant
 
 ```python
 #!/usr/bin/env python3
-"""chorus-pdf --eca-vision : Phase 1 — hybrid text/tables + classification densité texte."""
+"""chorus-pdf --eca-vision : Phase 1 — hybrid text/tables + classification densité texte.
+
+Fonctions injectées depuis les sub-skills lors de la génération du script :
+  analyse_pages(), extract_tables_from_page(), detect_table_columns()
+      ← chorus-pdf-_shared-text-hybrid.md (§ Shared utilities)
+  xref_pass(), parse_identifiers(), find_text_occurrences()
+      ← chorus-pdf-hybrid.md (§ Phase 2.5 / Script template)
+  extract_page_via_pdftotext_layout()
+      ← définie ci-dessous (implémentation autonome, §1.4d borderless — ENG-109)
+"""
 import json, re, struct, subprocess, sys
 from pathlib import Path
 
@@ -139,53 +148,57 @@ def rasterize_page(pdf_path, page_num, dpi, out_path):
     matches[-1].rename(out_path)   # renommer proprement
     return True
 
-# ── Phase 1a : scan pdfminer — classifier chaque page ────────────────────────
+def extract_page_via_pdftotext_layout(pdf_path, page_num):
+    """Extraire une page via pdftotext -layout (fallback borderless table — §1.4d / ENG-109).
+    Retourne le texte brut avec l'alignement spatial préservé, ou None si indisponible.
+    Requiert poppler-utils (pdftoppm est déjà présent pour Phase 1b).
+    """
+    result = subprocess.run(
+        ["pdftotext", "-layout", "-f", str(page_num), "-l", str(page_num),
+         pdf_path, "-"],
+        capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+# ── Phase 1a : scan pdfminer via analyse_pages() (shared — ENG-109) ──────────
+# analyse_pages() injecté depuis chorus-pdf-_shared-text-hybrid.md :
+#   7 LAParams explicites (line_overlap=0.5, char_margin=2.0, line_margin=0.5,
+#   word_margin=0.1, boxes_flow=0.5, detect_vertical=False, all_texts=False),
+#   détection vectorielle des tableaux (has_table), borderless_table_suspect.
 print("[chorus-pdf eca-vision] Phase 1a — scan pdfminer (text density classification)")
-from pdfminer.high_level import extract_pages
-from pdfminer.layout import LAParams, LTFigure, LTTextBox
 import pdfplumber
 
-laparams   = LAParams()
-pages_data = []
+pages_shared = analyse_pages(PDF_PATH)
+pages_data   = []
 
-for page_num, page_layout in enumerate(extract_pages(PDF_PATH, laparams=laparams), 1):
-    texts = []
-    for element in page_layout:
-        if isinstance(element, LTTextBox):
-            t = element.get_text().strip()
-            if t:
-                texts.append((element.bbox[1], t))   # (y0, text) tri vertical
-    texts.sort(key=lambda x: -x[0])
-
-    # Détecter les LTFigure page-entière (Form XObject — ratio > 0.9)
-    page_area = page_layout.width * page_layout.height
-    has_fullpage_xobj = any(
-        isinstance(e, LTFigure) and
-        (e.bbox[2]-e.bbox[0]) * (e.bbox[3]-e.bbox[1]) / page_area > 0.9
-        for e in page_layout
-    )
-
-    n_texts = len(texts)
-    # Classification : dense = texte seul / léger = vision requise
+for page_num in sorted(pages_shared):
+    pd      = pages_shared[page_num]
+    n_texts = len(pd['texts'])
     needs_vision = (n_texts <= TEXT_DENSITY_THRESHOLD)
 
     pages_data.append({
-        "page_num":       page_num,
-        "height_pt":      page_layout.height,
-        "width_pt":       page_layout.width,
-        "texts":          [t for _, t in texts],
-        "n_texts":        n_texts,
-        "has_xobj":       has_fullpage_xobj,
-        "needs_vision":   needs_vision,
+        "page_num":               page_num,
+        "height_pt":              pd['height'],
+        "texts":                  [t for t, *_ in pd['texts']],      # str pour Phase 1c
+        "texts_full":             pd['texts'],                        # tuples pour xref_pass
+        "n_texts":                n_texts,
+        "needs_vision":           needs_vision,
+        "has_table":              pd['has_table'],
+        "borderless_table_suspect": pd['borderless_table_suspect'],
+        "borderless_reason":      pd['borderless_reason'],
     })
 
 total_pages   = len(pages_data)
 vision_pages  = [p for p in pages_data if p["needs_vision"]]
+n_borderless  = sum(1 for p in pages_data if p.get("borderless_table_suspect"))
 print(f"  {total_pages} pages total · {len(vision_pages)} pages → vision "
       f"· {total_pages - len(vision_pages)} pages → texte seul "
-      f"(seuil TEXT_DENSITY_THRESHOLD={TEXT_DENSITY_THRESHOLD})")
+      f"(seuil TEXT_DENSITY_THRESHOLD={TEXT_DENSITY_THRESHOLD})"
+      + (f" · {n_borderless} pages borderless-table" if n_borderless else ""))
 for p in vision_pages:
-    print(f"  p{p['page_num']:03d} texts={p['n_texts']:3d} xobj={p['has_xobj']}")
+    print(f"  p{p['page_num']:03d} texts={p['n_texts']:3d} table={p['has_table']} borderless={p['borderless_table_suspect']}")
 
 # ── Phase 1b : rasterisation — pages nécessitant la vision uniquement ─────────
 print("[chorus-pdf eca-vision] Phase 1b — rasterisation pages vision")
@@ -224,25 +237,41 @@ with pdfplumber.open(PDF_PATH) as pdf_doc:
         pnum = pdata["page_num"]
         md_lines.append(f"\n=== PAGE {pnum} ===\n")
 
-        # Tableaux pdfplumber (toutes les pages — vectoriels)
-        plumber_page = pdf_doc.pages[pnum - 1]
-        tables       = plumber_page.extract_tables()
-        table_texts  = set()
-        for table in tables:
-            if not table:
-                continue
-            rows = []
-            for row in table:
-                cells = [str(c).strip() if c else "" for c in row]
-                rows.append("| " + " | ".join(cells) + " |")
-            if rows:
-                sep = "| " + " | ".join(["---"] * len(table[0])) + " |"
-                rows.insert(1, sep)
-                md_lines.append("\n".join(rows) + "\n\n")
-                for row in table:
-                    for cell in row:
-                        if cell:
-                            table_texts.add(str(cell).strip())
+        # Tableaux pdfplumber via extract_tables_from_page() (shared — ENG-109)
+        # extract_tables_from_page() injecté depuis chorus-pdf-_shared-text-hybrid.md :
+        #   detect_table_columns() + quality_check() (4 filtres) + detect_and_fix_header_split()
+        plumber_page  = pdf_doc.pages[pnum - 1]
+        table_entries = extract_tables_from_page(plumber_page) if pdata["has_table"] else []
+        table_texts   = set()
+        for (_bbox, md_table) in table_entries:
+            md_lines.append(md_table + "\n\n")
+            # Collecter les cellules pour déduplication texte pdfminer
+            for row_line in md_table.split("\n"):
+                if row_line.startswith("| ") and "---" not in row_line:
+                    for cell in row_line.strip("| ").split(" | "):
+                        c = cell.strip()
+                        if c:
+                            table_texts.add(c)
+        # ⚠️ Gap vs --hybrid (C1/C2) : --hybrid utilise assemble_page() avec test
+        # bbox 2D (Y-overlap pdfplumber→pdfminer coords) pour supprimer les fragments
+        # pdfminer dans la bbox du tableau. Ici : déduplication exact string match
+        # (table_texts set) — moins précise. Fragment avec formatage légèrement
+        # différent peut passer. Surveiller via chorus-markdown §2.2 (pipe table
+        # count vs source). Acceptable en pratique : pdfminer et pdfplumber extraient
+        # généralement les mêmes chaînes pour les cellules tabulaires.
+
+        # §1.4d — Fallback borderless (pdftotext -layout — ENG-109)
+        # Activé uniquement si has_table=False ET borderless_table_suspect=True
+        if pdata.get("borderless_table_suspect") and not table_entries:
+            reason      = pdata.get("borderless_reason", "detected")
+            layout_text = extract_page_via_pdftotext_layout(PDF_PATH, pnum)
+            if layout_text:
+                md_lines.append(
+                    f"[MATRIX TABLE — extracted via pdftotext -layout "
+                    f"(borderless table detected: {reason})]\n"
+                    f"{layout_text.strip()}\n"
+                    "[END MATRIX TABLE]\n\n"
+                )
 
         # Texte pdfminer (hors cellules tableau)
         for text in pdata["texts"]:
@@ -595,6 +624,60 @@ echo "[chorus-pdf eca-vision] serveur HTTP arrêté"
 
 ---
 
+## Phase 2.8 — Cross-reference pass (ENG-109)
+
+> Après que tous les marqueurs `[FIGURE_ECA:]` ont été remplacés par des blocs
+> `[FIGURE N]...[END FIGURE N]` (Phase 2.5), exécuter un pass de cross-référence
+> identique à `chorus-pdf-hybrid.md § Phase 2.5`.
+>
+> `xref_pass()` / `parse_identifiers()` / `find_text_occurrences()` sont les fonctions
+> définies dans `chorus-pdf-hybrid.md` — injectées dans le script généré.
+
+```python
+# ── Phase 2.8 — Cross-reference pass (ENG-109) ───────────────────────────────
+# xref_pass() / parse_identifiers() / find_text_occurrences() injectés depuis
+# chorus-pdf-hybrid.md (§ Phase 2.5 / Script template).
+print("[chorus-pdf eca-vision] Phase 2.8 — cross-reference pass")
+
+md_final_path = Path(SANDBOX) / "corpus" / f"{SLUG}-eca-vision.md"
+md_text_final = md_final_path.read_text(encoding="utf-8")
+
+# Parser les blocs [FIGURE N]...[END FIGURE N] pour reconstruire all_figure_descs
+all_figure_descs = {}
+fig_pattern      = re.compile(
+    r'(\[FIGURE\s+(\d+)[^\]]*\].*?\[END FIGURE \2\])',
+    re.DOTALL
+)
+page_boundary    = re.compile(r'=== PAGE (\d+) ===')
+for m in fig_pattern.finditer(md_text_final):
+    fig_idx  = int(m.group(2))
+    preceding = md_text_final[:m.start()]
+    page_matches = page_boundary.findall(preceding)
+    page_num = int(page_matches[-1]) if page_matches else 0
+    all_figure_descs[(page_num, fig_idx)] = m.group(1)
+
+# Construire page_texts depuis texts_full (tuples complets — pour find_text_occurrences)
+page_texts = {p["page_num"]: p["texts_full"] for p in pages_data}
+
+if all_figure_descs:
+    annotated_descs, xref_index = xref_pass(all_figure_descs, page_texts)
+    # Réécrire les descriptions annotées dans le .md
+    for (page_num, fig_idx), orig_desc in all_figure_descs.items():
+        annotated = annotated_descs.get((page_num, fig_idx), orig_desc)
+        if annotated != orig_desc:
+            md_text_final = md_text_final.replace(orig_desc, annotated, 1)
+    # Ajouter l'index XREF en fin de fichier
+    md_text_final = md_text_final.rstrip() + "\n\n" + xref_index + "\n"
+    md_final_path.write_text(md_text_final, encoding="utf-8")
+    total_xref = sum(len(parse_identifiers(d)) for d in all_figure_descs.values())
+    print(f"[chorus-pdf eca-vision] Phase 2.8 ✅ — {len(all_figure_descs)} figure(s) · "
+          f"{total_xref} identifiant(s) cross-référencés → === XREF INDEX === ajouté")
+else:
+    print("[chorus-pdf eca-vision] Phase 2.8 — aucune figure décrite, xref_pass ignoré")
+```
+
+---
+
 ## Phase 3 — Validation et rapport
 
 ### 3.1 Vérifier l'absence de marqueurs résiduels
@@ -618,11 +701,30 @@ grep -c '\[FIGURE_ECA:' "$SANDBOX/corpus/<slug>-eca-vision.md" || echo "0"
   Images conservées   : corpus/img/<slug>/ (NNN PNG)
 ```
 
-### 3.3 Enchaîner chorus-markdown (optionnel mais recommandé)
+### 3.3 ⛔ Enchaîner chorus-markdown — OBLIGATOIRE (identique à --hybrid)
+
+> ⛔ **Non optionnel** — même règle que `chorus-pdf.md` Phase 3.5 :
+> `chorus-markdown` DOIT être lancé immédiatement après la fin de la Phase 2,
+> avant de rendre le contrôle à l'utilisateur. Les défauts d'extraction
+> (tableaux aplatis, ratio de mots anormal) ne sont pas visibles dans les
+> logs de Phase 1/2 — ils n'apparaissent que sur le `.md` comparé à la source.
+> L'omission invalide la chaîne qualité.
 
 ```
 chorus-markdown <sandbox> corpus/sources/<pdf-file> corpus/<slug>-eca-vision.md --report
 ```
+
+Le rapport est écrit dans `workspace/reports/markdown-check-<slug>-eca-vision.md`.
+
+**Seuil ratio mots spécifique `--eca-vision` (identique à `--hybrid`) :**
+
+| Situation | Seuil accepté | Comportement |
+|---|---|---|
+| Ratio ≤ 1.30 | ✅ Normal | Aucune alerte |
+| 1.30 < ratio ≤ **1.80** | ℹ️ Normal en mode vision | Afficher `ℹ️ Ratio Xn — normal en mode eca-vision (descriptions vision Claude incluses)` — **ne pas traiter comme ❌** |
+| Ratio > 1.80 | ⚠️ Suspect | Vérifier duplication/hallucination Claude |
+
+**Justification :** les blocs `[FIGURE N — ...]...[END FIGURE N]` ajoutés en Phase 2 augmentent mécaniquement le compte de mots du `.md` par rapport au texte pdfminer seul. Un ratio entre 1.30 et 1.80 est **attendu** et ne signale pas un défaut d'extraction.
 
 ---
 
