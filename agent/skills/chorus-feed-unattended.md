@@ -547,6 +547,7 @@ Determine next state — **evaluate in this exact order** (SP1/SP2 take priority
 | **1 — SP2** | `deferred_c == 0` AND `deferred_s == 0` AND `new_rules_this_pass == 0` AND `families_oos_total` unchanged for ≥ 2 passes | `converged` (SP2) |
 | **2 — SP1** | `deferred_c == 0` AND `new_rules_this_pass == 0` AND `deferred_unchanged_passes ≥ 1` | `converged` (SP1) |
 | **3 — files pending** | `files_mode_a_pending` or `files_mode_b_pending` non-empty | `waiting` — process next file next session |
+| **4b — no-file + stagnation** | `suggested_next_file == null` AND both pending lists empty AND `deferred_unchanged_passes ≥ 1` | `stopped_max_passes` — corpus exhausted, Deferred-C terminal (ENG-117) |
 | **4 — max_passes** | `passes_done ≥ max_passes` AND neither SP1 nor SP2 met | `stopped_max_passes` |
 | **5 — default** | None of the above | `waiting` — continue |
 
@@ -554,6 +555,20 @@ Determine next state — **evaluate in this exact order** (SP1/SP2 take priority
 > structurally non-codifiable (confirmed non-encodable from static project data).
 > `converged: true` is correct — further passes cannot close them. Recommend
 > `chorus-review-kb` in the final report (Step 5).
+
+> **Condition 4b rationale (ENG-117):** when all corpus files have been processed
+> (`suggested_next_file == null`) and the Deferred count has not moved for ≥ 1 pass,
+> the remaining Deferred-C items are unresolvable with the current corpus — typically
+> an external norm (e.g. BS 8103-3, TRADA span tables) explicitly referenced in the
+> corpus but not provided as a document. Emitting `waiting` in this case is misleading:
+> it invites another pass that will produce `new_rules_this_pass=0` and no progress,
+> leaving the webapp showing `▶ Feed (N/M)` with nothing useful to do.
+> `stopped_max_passes` correctly signals "corpus exhausted" to the webapp, which then
+> shows the diagnostic Cas A message with the external-norm recovery suggestion.
+> The `deferred_unchanged_passes ≥ 1` guard avoids premature termination on the first
+> pass that happens to produce no new rules but hasn't yet confirmed stagnation.
+> **Populate `unresolved_deferred_notes` with reason `"external-norm confirmed terminal"`
+> for each Deferred-C item that is blocked on an external norm absent from the corpus.**
 
 ### Step 5 — Display end-of-session message
 
@@ -589,7 +604,32 @@ cas applicable — affiché SEUL dans le message, sans cumuler les blocs.
 **Priorité de détection :** Cas A (`deferred_c > 0`) prime → Cas B (`new_rules_this_pass > 0`) →
 Cas D (`deferred_unchanged_passes ≥ 3`) → Cas C (cas résiduel, tous les autres = 0).
 
-**Cas A — `deferred_c > 0` (dépendances inter-agents non résolues) :**
+**Cas A — `deferred_c > 0` :**
+
+> **Sous-cas A-ext (ENG-117) — Norme externe absente du corpus :**
+> `suggested_next_file == null` AND `deferred_unchanged_passes ≥ 1`
+> AND `unresolved_deferred_notes[*].reason` contains `external-norm`.
+> Triggered by condition 4b (before `max_passes` limit).
+
+```
+⚠️ Couverture maximale atteinte avec le corpus actuel — norme externe manquante.
+   Passes effectuées : P/MAX · Couverture : X%
+
+   Diagnostic [Cas A — norme externe] — deferred_c=DC item(s) bloqué(s) sur une norme externe absente du corpus.
+   Item(s) : <unresolved_deferred_notes[*].item>
+   Raison   : <unresolved_deferred_notes[*].reason>
+
+   Pour débloquer :
+     1. Ajouter la norme manquante au corpus (chorus-corpus-add <sandbox> <fichier>)
+     2. puis : chorus-feed <sandbox> --unattended
+
+   Couverture actuelle (X%) est le maximum atteignable sans ce corpus.
+   Rapport : $SANDBOX/agent/autofeed-report-<NNN>.md
+```
+
+> **Sous-cas A-dep — Dépendances inter-agents non résolues :**
+> `deferred_c > 0` AND reason does NOT contain `external-norm`.
+
 ```
 ⚠️ Limite max_passes atteinte avant convergence.
    Passes effectuées : P/MAX.
