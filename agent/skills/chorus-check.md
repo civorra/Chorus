@@ -221,6 +221,36 @@ Extract from `index.org`:
 - The termination agent (last)
 
 
+## Phase 0-bis — Blackboard context (conditional — MCP)
+
+> **Conditional:** if the MCP blackboard service is unavailable or returns an error,
+> skip silently and proceed to Phase 1. Never block. Header `X-Chorus-Client: eca-skill-chorus-check` (ENG-097).
+
+Determine:
+- **`<session>`** — current ECA session identifier (Emacs tab name, e.g. `eca-11`; fallback: `eca-unknown`)
+- **`<branch>`** — current git branch of `$ENGINE` (`git rev-parse --abbrev-ref HEAD`)
+- **`<ticket>`** — active IN_PROGRESS ticket, if known (from `$WIP/engine.org`); omit if unknown
+
+**Try** (skip entirely on MCP error):
+```
+chorus_bb_set({
+  key:     "ticket/<ticket>/phase",
+  value:   { skill: "chorus-check", sandbox: "<sandbox>", branch: "<branch>", phase: "active" },
+  type:    "json",
+  session: "<session>",
+  sandbox: "<sandbox>",
+  ticket:  "<ticket>"
+})
+chorus_bb_lock({
+  resource:    "branch/<branch>",
+  session:     "<session>",
+  ttl_minutes: 60,
+  reason:      "chorus-check in progress"
+})
+```
+
+> If `chorus_bb_lock` returns `{ acquired: false }`: log `⚠️ Branch <branch> locked by <locked_by>` and **continue** — do not abort.
+
 ## Phase 1 — Analyse the project file
 
 ### 1.1 Expected format
@@ -1370,6 +1400,16 @@ when the KB has not changed since the last `chorus-check --all`.
 
 
 ## Phase 7 — Final verification *(post-generation only)*
+
+**Blackboard release (conditional — MCP, skip on error):**
+```
+chorus_bb_unlock({ resource: "branch/<branch>", session: "<session>" })
+chorus_bb_set({
+  key:     "ticket/<ticket>/phase",
+  value:   { skill: "chorus-check", sandbox: "<sandbox>", branch: "<branch>", phase: "done" },
+  session: "<session>"
+})
+```
 
 > ⚠️ This checklist applies **only after generation** of Phases 1–5.
 > Do not run it on the fast path (infrastructure already present).
