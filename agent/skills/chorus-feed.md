@@ -520,6 +520,36 @@ Create `README.org`:
 * Session notes
 ```
 
+### Phase 0-bis — Blackboard context (conditional — MCP)
+
+> **Conditional:** if the MCP blackboard service is unavailable or returns an error,
+> skip silently and proceed to Phase 1. Never block. Header `X-Chorus-Client: eca-skill-chorus-feed` (ENG-097).
+
+Determine:
+- **`<session>`** — current ECA session identifier (Emacs tab name, e.g. `eca-11`; fallback: `eca-unknown`)
+- **`<mode>`** — `A` (init), `B` (enrich), or `D` (unattended) — from the invocation flags
+- **`<ticket>`** — active IN_PROGRESS ticket, if known (from `$WIP/engine.org`); omit if unknown
+
+**Try** (skip entirely on MCP error):
+```
+chorus_bb_set({
+  key:     "ticket/<ticket>/phase",
+  value:   { skill: "chorus-feed", sandbox: "<sandbox>", phase: "active", mode: "<mode>" },
+  type:    "json",
+  session: "<session>",
+  sandbox: "<sandbox>",
+  ticket:  "<ticket>"
+})
+chorus_bb_lock({
+  resource:    "sandbox/<sandbox>",
+  session:     "<session>",
+  ttl_minutes: 180,
+  reason:      "chorus-feed Mode <mode> in progress"
+})
+```
+
+> If `chorus_bb_lock` returns `{ acquired: false }`: log `⚠️ Sandbox <sandbox> locked by <locked_by>` and **continue** — do not abort.
+
 ### Phase 1 — Corpus Analysis
 
 **1.0 Pre-annotation scan (before any analysis)**
@@ -2328,6 +2358,17 @@ between intermediate passes. See `chorus-feed-unattended.md § Step 5.7`.
 > # 3. chorus-review-kb <sandbox>                    ← only at SP1/SP2
 > ```
 
+
+**Blackboard release — end of Phase 6.5 (conditional — MCP, skip on error):**
+```
+chorus_bb_unlock({ resource: "sandbox/<sandbox>", session: "<session>" })
+chorus_bb_set({
+  key:     "ticket/<ticket>/phase",
+  value:   { skill: "chorus-feed", sandbox: "<sandbox>", phase: "done",
+             sp: "<SP1|SP2|not_reached>" },
+  session: "<session>"
+})
+```
 
 ## Mode D — Unattended batch (`--unattended` required)
 

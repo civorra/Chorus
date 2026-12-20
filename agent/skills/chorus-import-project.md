@@ -395,6 +395,31 @@ After loading: invoke the pipeline matching the detected format, then proceed to
 
 
 
+## Phase 0-bis — Blackboard context (conditional — MCP)
+
+> **Conditional:** if the MCP blackboard service is unavailable or returns an error,
+> skip silently and proceed to Phase 1. Never block. Header `X-Chorus-Client: eca-skill-chorus-import-project` (ENG-097).
+
+Determine:
+- **`<session>`** — current ECA session identifier (Emacs tab name, e.g. `eca-11`; fallback: `eca-unknown`)
+- **`<source>`** — first source file name (or `batch` if `--batch` mode)
+- **`<ticket>`** — active IN_PROGRESS ticket, if known (from `$WIP/engine.org`); omit if unknown
+
+**Try** (skip entirely on MCP error):
+```
+chorus_bb_set({
+  key:     "ticket/<ticket>/import_status",
+  value:   { skill: "chorus-import-project", sandbox: "<sandbox>",
+             source: "<source>", phase: "active" },
+  type:    "json",
+  session: "<session>",
+  sandbox: "<sandbox>",
+  ticket:  "<ticket>"
+})
+```
+
+> No lock acquired — `chorus-import-project` reads the KB but does not write YAML or Helpers.pm.
+
 ## Phase 1 — Read the KB (canonical terminology)
 
 ### 1.0 Sandbox inventory (first tool call — token keepalive)
@@ -1611,6 +1636,16 @@ folder, per the Mixed-context batch guard already enforced for Scope derivation)
 The `_import.mode` field is `"batch"`.
 No cross-file merging — each JSON is self-contained and can be piped independently.
 
+
+**Blackboard update — end of Phase 5 (conditional — MCP, skip on error):**
+```
+chorus_bb_set({
+  key:     "ticket/<ticket>/import_status",
+  value:   { skill: "chorus-import-project", sandbox: "<sandbox>",
+             source: "<source>", phase: "done", json_out: "<output.json>" },
+  session: "<session>"
+})
+```
 
 ## Phase 6 — Produce the Import Report
 
