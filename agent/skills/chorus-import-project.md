@@ -407,7 +407,7 @@ Determine:
 
 **Try** (skip entirely on MCP error):
 ```
-chorus_bb_set({
+bb_set({
   key:     "ticket/<ticket>/import_status",
   value:   { skill: "chorus-import-project", sandbox: "<sandbox>",
              source: "<source>", phase: "active" },
@@ -1639,7 +1639,7 @@ No cross-file merging — each JSON is self-contained and can be piped independe
 
 **Blackboard update — end of Phase 5 (conditional — MCP, skip on error):**
 ```
-chorus_bb_set({
+bb_set({
   key:     "ticket/<ticket>/import_status",
   value:   { skill: "chorus-import-project", sandbox: "<sandbox>",
              source: "<source>", phase: "done", json_out: "<output.json>" },

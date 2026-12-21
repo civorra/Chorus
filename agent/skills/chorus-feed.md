@@ -532,7 +532,7 @@ Determine:
 
 **Try** (skip entirely on MCP error):
 ```
-chorus_bb_set({
+bb_set({
   key:     "ticket/<ticket>/phase",
   value:   { skill: "chorus-feed", sandbox: "<sandbox>", phase: "active", mode: "<mode>" },
   type:    "json",
@@ -540,7 +540,7 @@ chorus_bb_set({
   sandbox: "<sandbox>",
   ticket:  "<ticket>"
 })
-chorus_bb_lock({
+bb_lock({
   resource:    "sandbox/<sandbox>",
   session:     "<session>",
   ttl_minutes: 180,
@@ -548,7 +548,7 @@ chorus_bb_lock({
 })
 ```
 
-> If `chorus_bb_lock` returns `{ acquired: false }`: log `⚠️ Sandbox <sandbox> locked by <locked_by>` and **continue** — do not abort.
+> If `bb_lock` returns `{ acquired: false }`: log `⚠️ Sandbox <sandbox> locked by <locked_by>` and **continue** — do not abort.
 
 ### Phase 1 — Corpus Analysis
 
@@ -2361,8 +2361,8 @@ between intermediate passes. See `chorus-feed-unattended.md § Step 5.7`.
 
 **Blackboard release — end of Phase 6.5 (conditional — MCP, skip on error):**
 ```
-chorus_bb_unlock({ resource: "sandbox/<sandbox>", session: "<session>" })
-chorus_bb_set({
+bb_unlock({ resource: "sandbox/<sandbox>", session: "<session>" })
+bb_set({
   key:     "ticket/<ticket>/phase",
   value:   { skill: "chorus-feed", sandbox: "<sandbox>", phase: "done",
              sp: "<SP1|SP2|not_reached>" },

@@ -233,7 +233,7 @@ Determine:
 
 **Try** (skip entirely on MCP error):
 ```
-chorus_bb_set({
+bb_set({
   key:     "ticket/<ticket>/phase",
   value:   { skill: "chorus-check", sandbox: "<sandbox>", branch: "<branch>", phase: "active" },
   type:    "json",
@@ -241,7 +241,7 @@ chorus_bb_set({
   sandbox: "<sandbox>",
   ticket:  "<ticket>"
 })
-chorus_bb_lock({
+bb_lock({
   resource:    "branch/<branch>",
   session:     "<session>",
   ttl_minutes: 60,
@@ -249,7 +249,7 @@ chorus_bb_lock({
 })
 ```
 
-> If `chorus_bb_lock` returns `{ acquired: false }`: log `⚠️ Branch <branch> locked by <locked_by>` and **continue** — do not abort.
+> If `bb_lock` returns `{ acquired: false }`: log `⚠️ Branch <branch> locked by <locked_by>` and **continue** — do not abort.
 
 ## Phase 1 — Analyse the project file
 
@@ -1403,8 +1403,8 @@ when the KB has not changed since the last `chorus-check --all`.
 
 **Blackboard release (conditional — MCP, skip on error):**
 ```
-chorus_bb_unlock({ resource: "branch/<branch>", session: "<session>" })
-chorus_bb_set({
+bb_unlock({ resource: "branch/<branch>", session: "<session>" })
+bb_set({
   key:     "ticket/<ticket>/phase",
   value:   { skill: "chorus-check", sandbox: "<sandbox>", branch: "<branch>", phase: "done" },
   session: "<session>"

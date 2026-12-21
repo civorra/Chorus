@@ -36,21 +36,23 @@ capability:
 | **Hybrid** | `--hybrid` | `pdfminer` for text on ALL pages + Claude vision on cropped figures only | ✅ `ANTHROPIC_API_KEY` | ✅ described (precise crop) | ✅ `pdfplumber` — Markdown pipe table | `<slug>-vision.md` |
 | **Text** (fallback) | *(none — no API key)* | `pdfminer.six` | ❌ not required | `[FIGURE — not extracted]` placeholder | ✅ `pdfplumber` — Markdown pipe table | `<slug>-text.md` |
 | **Images** | `--images` | `pdftoppm` 150 DPI + vision LLM on all pages | ✅ `ANTHROPIC_API_KEY` | ✅ described (exhaustive) | ⚠️ not reconstructed | `<slug>-vision.md` |
-| **ECA Vision** | `--eca-vision` | `pdftoppm` 150 DPI → PNG → vision via session ECA (Playwright MCP) | ❌ not required | ✅ described via ECA vision | ✅ `pdfplumber` — Markdown pipe table | `<slug>-eca-vision.md` |
+| **ECA Vision** | `--eca-vision` | `pdftoppm` 150 DPI → PNG crops → vision via `eca__view_image` (outil natif ECA) | ❌ not required | ✅ described via ECA vision | ✅ `pdfplumber` — Markdown pipe table | `<slug>-eca-vision.md` |
 
 **Choosing a mode:**
 
 ```
 No flag provided
-  → Phase 0.0 auto-detects visual content and activates --eca-vision (priority, no API key needed)
-  → if key valid   : --auto activated automatically  ← DEFAULT
+  → Phase 0.0 auto-detects visual content (priority order — see §0.0.2 decision table)
+  → if key valid + scan/figure content : --auto activated automatically  ← DEFAULT
   → if key absent or invalid : text mode (fallback)
+  → ⛔ --eca-vision is NEVER auto-selected (see §0.0.2 decision table + ENG-111)
+     Use --eca-vision explicitly when needed.
 
 API key available, document has mixed pages (text + embedded figures)
   → (default — auto activated automatically)
 
 API key available, document requires maximum fidelity on figures (precise crop per LTFigure)
-  → --eca-vision ← auto-sélectionné par défaut sur contenu vectoriel/figures (ENG-107)
+  → --eca-vision ← explicite uniquement (vision via eca__view_image, sans ANTHROPIC_API_KEY)
   → --hybrid    ← explicite uniquement (qualité max, requiert ANTHROPIC_API_KEY)
 
 API key available, document is mostly diagrams or scanned
@@ -130,18 +132,23 @@ def profile_pdf(pdf_path):
     return dict(n=n, rast=pr/n, vec=pv/n, fig=pf/n, txt=pt/n) if n else {}
 ```
 
-### 0.0.2 Decision table — profile-based mode selection (ENG-100, updated ENG-107)
+### 0.0.2 Decision table — profile-based mode selection (ENG-100, updated ENG-107, fix ENG-111)
 
-Apply the **6-condition heuristic** (priority order):
+Apply the **7-condition heuristic** (priority order):
 
 | Condition | Mode sélectionné | Raison |
 |---|---|---|
 | `rast > 0.30` | `--images` | Scan PDF — aucune couche texte |
 | `rast > 0.10` | `--auto` | Mix scan + texte — auto classe page par page |
-| `vec > 0.20` AND `fig > 0.10` | `--eca-vision` | Tableaux vectoriels + figures (ECA Playwright, sans API key) |
-| `vec > 0.20` | `--eca-vision` | Tableaux vectoriels sans figures (ECA Playwright, sans API key) |
+| `vec > 0.20` AND `fig > 0.10` | `--eca-vision` | Tableaux vectoriels + vraies figures (ECA Playwright, sans API key) |
+| `vec > 0.20` AND `fig <= 0.10` | text | `LTCurve` seul = décoration vectorielle (lignes, bordures) sans image réelle — text mode suffisant |
 | `fig > 0.20` | `--auto` | Nombreuses figures — vision pleine page |
-| sinon | `--eca-vision` | Défaut conservateur (pdfminer + ECA Playwright) |
+| `fig > 0.05` | `--eca-vision` | Quelques figures détectées — ECA vision ciblée |
+| sinon | text | PDF purement textuel — aucun contenu visuel réel détecté |
+
+> ⚠️ **`LTCurve` ≠ image** : `vec` mesure les pages contenant des éléments `LTCurve` (lignes, bordures,
+> filets décoratifs) — pas des images embarquées. Un document législatif bien typesetté peut avoir
+> `vec > 0.20` avec zéro image réelle. Seule la combinaison `vec + fig` justifie `--eca-vision`.
 
 Log the selected mode **before** proceeding:
 ```
