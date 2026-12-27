@@ -43,16 +43,18 @@ capability:
 ```
 No flag provided
   → Phase 0.0 auto-detects visual content (priority order — see §0.0.2 decision table)
-  → if key valid + scan/figure content : --auto activated automatically  ← DEFAULT
-  → if key absent or invalid : text mode (fallback)
-  → ⛔ --eca-vision is NEVER auto-selected (see §0.0.2 decision table + ENG-111)
-     Use --eca-vision explicitly when needed.
+  → PDF with figures (fig > 0.05) or vec+fig : --eca-vision auto-sélectionné
+  → PDF with many figures (fig > 0.20) or scan : --auto / --images auto-sélectionné
+  → PDF purement textuel (vec seul ou rien) : text mode
+  → ⛔ vec > 0.20 SANS fig : text mode — LTCurve seul = décoration (ENG-111)
 
 API key available, document has mixed pages (text + embedded figures)
   → (default — auto activated automatically)
 
-API key available, document requires maximum fidelity on figures (precise crop per LTFigure)
-  → --eca-vision ← explicite uniquement (vision via eca__view_image, sans ANTHROPIC_API_KEY)
+Document with figures (auto-sélectionné par Phase 0.0 si fig > 0.05 ou vec+fig)
+  → --eca-vision ← vision via eca__view_image, sans ANTHROPIC_API_KEY (auto ou explicite)
+
+Maximum fidelity on figures (precise crop per LTFigure — requires ANTHROPIC_API_KEY)
   → --hybrid    ← explicite uniquement (qualité max, requiert ANTHROPIC_API_KEY)
 
 API key available, document is mostly diagrams or scanned
@@ -62,9 +64,9 @@ No API key available
   → (default text mode — forced fallback)
 ```
 
-> **`--auto` is the default mode** when an API key is available — uses `pypdf` page
-> classification to send only pages with embedded images to Claude vision, avoiding
-> false positives from decorative vector elements (`LTFigure`) detected by pdfminer.
+> **Mode auto-sélectionné par Phase 0.0** (aucun flag fourni) : `--eca-vision` si figures
+> détectées (fig > 0.05 ou vec+fig), `--auto` si scan/nombreuses figures, text sinon.
+> `vec > 0.20` seul (décoration vectorielle sans image) → text mode (ENG-111).
 > Use `--hybrid` when maximum figure fidelity is required (precise bbox crop per figure).
 
 > ⛔ **Known blind spot — rotated-header matrix tables** (cross-reference /
