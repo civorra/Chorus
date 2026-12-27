@@ -525,9 +525,10 @@ print "=" x 62 . "\n\n";
 
 my $n_conforme     = 0;
 my $n_non_conforme = 0;
-my $n_non_traite   = 0;
+my $n_non_controle = 0;   # elements where no rule fired — ENG-119
+my $n_non_traite   = 0;   # elements with unknown type_element (type inconnu)
 my $n_incertain    = 0;   # elements flagged _a_confirmer: 1 in the project JSON —
-                          # distinct from Unprocessed: these DID get a verdict,
+                          # distinct from NON_CONTROLE: these DID get a verdict,
                           # but the terminology mapping behind it is uncertain.
 my $n_discordances = 0;   # elements where expected_verdict (from -OK-/-KO- id
                           # convention, set by chorus-create-project) differs from
@@ -536,27 +537,29 @@ my $n_discordances = 0;   # elements where expected_verdict (from -OK-/-KO- id
 for my $e (@elements) {
     my $id   = $e->{id}   // '?';
     my $type = $e->{type_element} // $e->{type} // '?';
-    my $stat = $e->{statut_conformite} // '(unprocessed)';
+    my $stat = $e->{statut_conformite} // 'NON_CONTROLE';
 
-    if    ($stat eq 'CONFORME')     { $n_conforme++ }
-    elsif ($stat eq 'NON_CONFORME') { $n_non_conforme++ }
-    else                            { $n_non_traite++ }
+    if    ($stat eq 'CONFORME')      { $n_conforme++ }
+    elsif ($stat eq 'NON_CONFORME')  { $n_non_conforme++ }
+    elsif ($stat eq 'NON_CONTROLE')  { $n_non_controle++ }
+    else                             { $n_non_traite++ }
     $n_incertain++ if $e->{_a_confirmer};
 
     # Discordance: compare expected_verdict (if present) with actual verdict.
     # expected_verdict is set by chorus-create-project on -OK-/-KO- elements.
     # Uses $stat (statut_conformite) normalised: public_domain/protected → CONFORME.
     # NOT_CHECKED is excluded (intentionally out-of-scope, not a test case).
-    if (defined $e->{expected_verdict} && $stat ne 'NOT_CHECKED' && $stat ne '(unprocessed)') {
+    if (defined $e->{expected_verdict} && $stat ne 'NOT_CHECKED' && $stat ne 'NON_CONTROLE') {
         my $actual = ($stat =~ /^CONFORME|^protected$|^public_domain$/) ? 'CONFORME'
                    : ($stat eq 'NON_CONFORME') ? 'NON_CONFORME'
                    : undef;
         $n_discordances++ if defined $actual && $e->{expected_verdict} ne $actual;
     }
 
-    my $flag = $e->{_a_confirmer}      ? '❓'
-             : $stat eq 'CONFORME'     ? '✅'
-             : $stat eq 'NON_CONFORME' ? '❌'
+    my $flag = $e->{_a_confirmer}        ? '❓'
+             : $stat eq 'CONFORME'       ? '✅'
+             : $stat eq 'NON_CONFORME'   ? '❌'
+             : $stat eq 'NON_CONTROLE'   ? '⬜'
              : '⚠️ ';
 
     printf "  %s  [%s — %s]\n", $flag, $id, $type;
@@ -619,7 +622,7 @@ for my $e (@elements) {
             printf "       %-32s : %s  (%s)\n", '→ rule', $ref, $step->{rule_id};
         }
     }
-    if ($stat eq '(unprocessed)') {
+    if ($stat eq 'NON_CONTROLE') {
         my $hints = $OPTIONAL_SLOT_HINTS{$type} // [];
         my @missing = grep { !defined $e->{$_} } @$hints;
         if (@missing) {
@@ -641,7 +644,8 @@ my $barre   = '█' x $bar_ok . '░' x $bar_ko;
 print "─" x 62 . "\n";
 printf "  Conformes      : %d / %d  (%d%%)\n", $n_conforme,     $n_total, $taux;
 printf "  Non conformes  : %d / %d\n",          $n_non_conforme, $n_total;
-printf "  Unprocessed    : %d / %d\n",           $n_non_traite,   $n_total;
+printf "  Non évalués (⬜): %d / %d  (aucune règle applicable — NON_CONTROLE)\n", $n_non_controle, $n_total;
+printf "  Unprocessed    : %d / %d  (type inconnu)\n", $n_non_traite, $n_total if $n_non_traite;
 printf "  Incertain (❓) : %d / %d  (terminology mapping to confirm — see chorus-complete-report)\n", $n_incertain, $n_total;
 printf "  Discordances   : %d\n",                 $n_discordances;
 printf "  [%s]  %d%%\n", $barre, $taux;
@@ -702,7 +706,7 @@ print "─" x 62 . "\n";
         {
             id            => $e->{id},
             type_element  => $e->{type_element} // $e->{type},
-            verdict       => $stringify_ref->(exists &verdict_of ? verdict_of($e) : ($e->{statut_conformite} // '(unprocessed)')),
+            verdict       => $stringify_ref->(exists &verdict_of ? verdict_of($e) : ($e->{statut_conformite} // 'NON_CONTROLE')),
             a_confirmer   => $e->{_a_confirmer} ? JSON::true : JSON::false,
             (defined $e->{expected_verdict} ? (expected_verdict => $e->{expected_verdict}) : ()),
             # Traceability — populated only if at least one rule that fired on
@@ -733,6 +737,7 @@ print "─" x 62 . "\n";
         n_total         => $n_total,
         n_conforme      => $n_conforme,
         n_non_conforme  => $n_non_conforme,
+        n_non_controle  => $n_non_controle,
         n_non_traite    => $n_non_traite,
         n_incertain     => $n_incertain,
         n_discordances  => $n_discordances,
@@ -794,8 +799,9 @@ print "─" x 62 . "\n";
     for my $e (@elements) {
         my $id   = $e->{id}   // '?';
         my $stat = $e->{statut_conformite} // '';
-        my $flag = $stat eq 'CONFORME'     ? '✅'
-                 : $stat eq 'NON_CONFORME' ? '❌'
+        my $flag = $stat eq 'CONFORME'      ? '✅'
+                 : $stat eq 'NON_CONFORME'  ? '❌'
+                 : $stat eq 'NON_CONTROLE'  ? '⬜'
                  : '⚠️ ';
         my @chemin;
         for my $def (@pipeline_def) {
@@ -972,7 +978,7 @@ my $motif = $e->{non_conformity_motif} // generic_motif_from_trace($e, $v);
 ```perl
 # In @elements_json, alongside the _rule_trace block above:
 (!defined($e->{non_conformity_motif})
-    && $v ne '(unprocessed)'
+    && $v ne 'NON_CONTROLE'
     && !is_ok_verdict($e->{type_element}, $v)
     ? (non_conformity_motif => generic_motif_from_trace($e, $v))
     : ()),
@@ -1050,7 +1056,7 @@ sub verdict_of {
     my ($e) = @_;
     my $type = $e->{type_element} // '?';
     my $slot = $VERDICT_SLOT{$type} or return '(type inconnu)';
-    return $e->{$slot} // '(unprocessed)';
+    return $e->{$slot} // 'NON_CONTROLE';   # ENG-119: no rule fired → NON_CONTROLE
 }
 ```
 
