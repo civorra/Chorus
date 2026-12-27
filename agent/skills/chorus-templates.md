@@ -635,20 +635,29 @@ for my $e (@elements) {
 }
 
 # ── Block 1: Compliance rate ──────────────────────────────────────────────
-my $n_total = scalar @elements;
-my $taux    = $n_total ? int(0.5 + 100 * $n_conforme / $n_total) : 0;
-my $bar_ok  = int($taux / 5);
-my $bar_ko  = 20 - $bar_ok;
-my $barre   = '█' x $bar_ok . '░' x $bar_ko;
+# ENG-120 : formule corrigée — NON_CONTROLE exclus du dénominateur
+# Dénominateur = conformes + non-conformes + sous réserve (_a_confirmer)
+my $n_total     = scalar @elements;
+my $n_evaluated = $n_conforme + $n_non_conforme + $n_incertain;
+my $taux        = $n_evaluated ? int(0.5 + 100 * $n_conforme / $n_evaluated) : undef;
+my $taux_pct    = $taux // 0;
+my $bar_ok      = int($taux_pct / 5);
+my $bar_ko      = 20 - $bar_ok;
+my $barre       = '█' x $bar_ok . '░' x $bar_ko;
 
 print "─" x 62 . "\n";
-printf "  Conformes      : %d / %d  (%d%%)\n", $n_conforme,     $n_total, $taux;
-printf "  Non conformes  : %d / %d\n",          $n_non_conforme, $n_total;
-printf "  Non évalués (⬜): %d / %d  (aucune règle applicable — NON_CONTROLE)\n", $n_non_controle, $n_total;
-printf "  Unprocessed    : %d / %d  (type inconnu)\n", $n_non_traite, $n_total if $n_non_traite;
-printf "  Incertain (❓) : %d / %d  (terminology mapping to confirm — see chorus-complete-report)\n", $n_incertain, $n_total;
-printf "  Discordances   : %d\n",                 $n_discordances;
-printf "  [%s]  %d%%\n", $barre, $taux;
+if (defined $taux) {
+    printf "  Taux de conformité : %d%%  (%d / %d éléments évalués)\n", $taux, $n_conforme, $n_evaluated;
+} else {
+    printf "  Taux de conformité : N/A  (aucun élément évalué)\n";
+}
+printf "  ✅  %d conformes vérifiés\n",          $n_conforme;
+printf "  ⚠️   %d sous réserve (_a_confirmer)\n", $n_incertain  if $n_incertain;
+printf "  ❌  %d non conformes\n",                $n_non_conforme;
+printf "  ⬜  %d non évalués (aucune règle applicable)\n", $n_non_controle;
+printf "  ⚠️   %d type inconnu\n",               $n_non_traite  if $n_non_traite;
+printf "  Discordances   : %d\n",                $n_discordances;
+printf "  [%s]  %d%%\n", $barre, $taux_pct;
 printf "  Pipeline       : %s\n", $ok ? 'SOLVED ✅' : 'FAILED/TIMEOUT ❌';
 print "─" x 62 . "\n";
 
@@ -740,8 +749,9 @@ print "─" x 62 . "\n";
         n_non_controle  => $n_non_controle,
         n_non_traite    => $n_non_traite,
         n_incertain     => $n_incertain,
+        n_evaluated     => $n_evaluated,
         n_discordances  => $n_discordances,
-        taux_conformite => $taux,
+        taux_conformite => defined($taux) ? $taux : JSON::null,
         elements        => \@elements_json,
     };
 
