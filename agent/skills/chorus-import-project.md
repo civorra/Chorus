@@ -1570,6 +1570,7 @@ Once all ❓ items are resolved and critical gaps are filled:
   "project": "<nom-project-ingenieur>",
   "description": "Import from <source> — <date> — <N> elements",
   "regime_reglementaire": "<valeur libre — omis si non renseigné>",
+ 
   "_import": {
     "source": "<nom-fichier-ou-inline>",
     "sources": ["<f1>", "<f2>"],
@@ -1596,6 +1597,15 @@ Once all ❓ items are resolved and critical gaps are filled:
   ]
 }
 ```
+
+> **ENG-123 — `_source_type` / `_source_scope_limits` passthrough (opt-in):**
+> If the target output JSON already contains `_source_type` and/or `_source_scope_limits`
+> (written by a sandbox skill like `chorus-cbom-import.md` Phase CBOM-P4 before or during
+> this import), **preserve them unchanged** in the produced JSON — do not overwrite them.
+> If absent → do not create them. `chorus-import-project` never generates these fields
+> autonomously; only sandbox skills (or the engineer explicitly) declare source type and
+> scope limits. `chorus-check-report` Phase E2/S1 reads them to display "Hors périmètre"
+> for agents with 0 evaluated elements whose domain is listed in `_source_scope_limits`.
 
 > **`_labels` — population rule:**
 > `_labels` is a flat object `{ kb_slot → original_project_term }`.
