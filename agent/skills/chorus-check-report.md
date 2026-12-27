@@ -687,6 +687,17 @@ taux_reel = round(100 * (n_conforme + n_map) / n_total)   # optimistic rate if a
                                                             # not real defects
 ```
 
+**ENG-123 — `_source_scope_limits` per-agent coverage check:**
+If the project JSON contains `_source_scope_limits` (non-empty list), and if
+any `_source_scope_limits` domain matches an agent that has 0 elements in `TARGETS`
+AND 0 elements counted in Phase 6 (n_conforme + n_non_conforme + n_non_controle = 0
+for that agent's `type_element` scope):
+- In the Phase S2 synthesis: include a "Périmètre non évaluable" section listing those domains
+  (French) / "Scope not evaluable" (English) — see template above.
+- In the Phase E3 explain blocks: if an agent section would otherwise be empty (0 elements),
+  replace the empty section with: `> Hors périmètre — source ne couvre pas ce domaine.`
+  rather than omitting it silently.
+
 Additionally (ENG-071 — `caveat_motif` convention, `chorus-engine-yaml.md`):
 
 ```
@@ -777,6 +788,16 @@ Aucune anomalie de mapping détectée.
 <if n_incertain == 0:>
 Aucun élément à confirmer.
 
+<if _source_scope_limits present and non-empty (ENG-123):>
+## Périmètre non évaluable par cette source
+
+⚠️ Les domaines suivants n'ont pu être évalués (aucun élément disponible dans la source) :
+
+<for each domain in _source_scope_limits:>
+  • <domain>
+
+→ Pour une évaluation complète, fournir une source complémentaire couvrant ces domaines.
+
 ## Recommandation
 
 <one short paragraph, auto-generated from the figures above, e.g.:>
@@ -854,6 +875,16 @@ No mapping anomaly detected.
 
 <if n_incertain == 0:>
 No element to confirm.
+
+<if _source_scope_limits present and non-empty (ENG-123):>
+## Scope not evaluable from this source
+
+⚠️ The following domains could not be evaluated (no elements available in the source):
+
+<for each domain in _source_scope_limits:>
+  • <domain>
+
+→ For a complete evaluation, provide a supplementary source covering these domains.
 
 ## Recommendation
 
