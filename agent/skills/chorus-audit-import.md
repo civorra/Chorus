@@ -157,6 +157,38 @@ indicating it covers only a subset of the original PDF (e.g. `PAGE 17 / 27` in a
 2-page extracted file), flag ALL absent slots as ⚠️ Extraction partielle rather than
 ❌, and note the unextracted page range.
 
+### 2.2.5 — Free-text detection (ENG-121)
+
+> **Gate:** Only applies to slots initially classified `❌ Structurellement absent` in §2.2.
+> Purpose: catch values present as free text in the source document that were not extracted
+> as structured fields by `chorus-import-project`. These are reclassified `🔄 Mapping (texte libre)`
+> rather than `❌` — the product is not necessarily deficient; extraction was incomplete.
+
+For each `❌` entry, attempt free-text detection in the source document using three heuristics:
+
+**H1 — Number + unit heuristic (quantitative slots):**
+Search within a window of ≤ 15 words around the component name (or its `_labels` synonym)
+for a numeric value + a known unit associated with the slot (from `slot_info.description`
+or the sandbox thesaurus). Both number AND unit/context must be present.
+- Example: `sel_bits` → look for `"128"` + `"bit"` + `"salt"` near the component name.
+- Reject false positives: a bare number without unit/context does NOT trigger reclassification.
+
+**H2 — Component description/comments field:**
+If the source is a CBOM (CycloneDX), check the component's `description`, `externalReferences`,
+`evidence`, or `notes` fields for a value matching the slot semantics.
+
+**H3 — Thesaurus synonyms:**
+If the sandbox has a thesaurus (`agent/thesaurus/global.org`), replace `slot_label` with
+each known alias and repeat the search. Use `chorus_kb_aliases(sandbox, term=slot_label)` via MCP.
+
+**Classification result:**
+- At least one heuristic fires with number+unit+context → reclassify as **`🔄 Mapping (texte libre)`**
+  with note: `"Valeur présente en texte libre dans la source — extraction manuelle requise. Slot: <slot_name>, Texte trouvé: <extrait>"`
+- No heuristic fires → keep classification `❌ Structurellement absent`
+
+> ⚠️ **Without `--source`:** if no source document is provided, skip step 2.2.5 entirely —
+> never apply free-text detection without a source file. Behaviour unchanged from pre-ENG-121.
+
 ### 2.3 Confirm-list review
 
 For each entry in CONFIRM_LIST `{element_id, slot, current_value, note}`:
@@ -257,6 +289,7 @@ Assemble the full audit report. Produce one row per gap/confirm entry.
 | Extraction partielle | ⚠️ | Source is incomplete (pages/files missing) | Extract missing pages |
 | Structurellement absent | ❌ | Document does not contain this information | Manual entry or out-of-scope |
 | Mapping à confirmer | 🔄 | Uncertain mapping from import | Engineer decision required |
+| Mapping (texte libre) | 🔄 | Value present as free text in source — structured extraction failed (ENG-121) | Manual extraction required |
 | Frame manquante | 🚫 | Frame type documented in source but not imported | Create Frame / re-import |
 | Incohérence KB | 🔴 | Value outside KB-allowed domain | Correct value or enrich KB |
 | Mistyping suspecté | 🏷️ | `type_element` assigned likely wrong — description keywords point to a different type | Retype element (or re-import with corrected thesaurus mapping) |
@@ -323,6 +356,7 @@ Import coverage: <couverture_kb from JSON>
 | ⚠️ Extraction partielle | N |
 | ❌ Structurellement absent | N |
 | 🔄 Mapping à confirmer | N |
+| 🔄 Mapping (texte libre) | N |
 | 🚫 Frame manquante | N |
 | 🔴 Incohérence KB | N |
 | 🏷️ Mistyping suspecté | N |
@@ -368,6 +402,7 @@ block in `<project.json>`:
   "gaps_partiels":     N,
   "gaps_absents":      N,
   "gaps_mapping":      N,
+  "free_text_detected": N,
   "frames_manquantes": N,
   "mistyping_suspects": N,
   "hypothesis_count":  N,
@@ -388,8 +423,10 @@ Field source (from Phase 3 classification table):
   `gaps_comblables > 0` with no matching `gaps_comblables_detail` entries is the single
   most common cause of "the Patch button has no explanation" incidents.
 - `gaps_partiels`     = count of ⚠️ Extraction partielle entries
-- `gaps_absents`      = count of ❌ Structurellement absent entries
-- `gaps_mapping`      = count of 🔄 Mapping à confirmer entries **+** 🔴 Incohérence KB /
+- `gaps_absents`      = count of ❌ Structurellement absent entries (after ENG-121 reclassification)
+- `free_text_detected` = count of 🔄 Mapping (texte libre) entries (ENG-121 — slots reclassified
+                         from ❌ after free-text heuristic fired). 0 if `--source` absent.
+- `gaps_mapping`      = count of 🔄 Mapping à confirmer entries **+** 🔄 Mapping (texte libre) **+** 🔴 Incohérence KB /
                         décision de périmètre entries not yet resolved (any residual
                         gap requiring an engineer decision, not mechanically patchable)
 - `frames_manquantes` = count of 🚫 Frame manquante entries
