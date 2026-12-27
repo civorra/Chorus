@@ -240,9 +240,7 @@ From the elements collected in Phase 6 (or Phase 6-all across all files):
 ```
 TARGETS = { e | element_status(e) == 'NON_CONFORME' }
         ∪ { e | e has "_a_confirmer": 1 in the project JSON }   (if present)
-        ∪ { e | e.statut_conformite == '(unprocessed)'
-                AND e._rule_trace is empty/absent
-                AND e.motif is absent }                          (→ classe ⛔, C3)
+        ∪ { e | e.verdict == 'NON_CONTROLE' }                   (→ classe ⬜ — ENG-119)
 ```
 
 > `_a_confirmer` elements are included because an uncertain terminology mapping
@@ -250,13 +248,11 @@ TARGETS = { e | element_status(e) == 'NON_CONFORME' }
 > verdict for reasons unrelated to genuine non-compliance — the reader needs to see
 > both the verdict **and** the mapping uncertainty side by side.
 >
-> `(unprocessed)` elements without any `_rule_trace` or `motif` are included so
-> that the report makes Frame-never-reached cases visible (classe ⛔) — they will
-> be classified by `chorus-complete-report` Phase C1.5 and exposed in the Synthèse
-> table with their probable cause (slot amont absent, see `%OPTIONAL_SLOT_HINTS`
-> in T5). An `(unprocessed)` element that **does** carry a partial `_rule_trace`
-> or `motif` is already included via the `NON_CONFORME` / `_a_confirmer` branch
-> above (or will be classified ❓ by Phase C1.5 if it falls through).
+> `NON_CONTROLE` elements are included so that the report makes Frame-never-reached
+> cases visible (classe ⬜ — ENG-119). These elements carry a motif générique
+> `"Aucune règle applicable — élément non évalué"` and are explicitly excluded from
+> the taux denominator (ENG-120). `%OPTIONAL_SLOT_HINTS` hints are shown for
+> missing upstream slots that may explain why no rule fired.
 
 Additionally, independently of `TARGETS` (ENG-071 — `caveat_motif` convention):
 
@@ -336,15 +332,16 @@ For each element `e` in `TARGETS`:
    | 📋 Non-conformité substantielle | The element's data is correctly captured; the rule correctly identifies a genuine gap against the normative requirement (e.g. OP-03: assignment genuinely left uncompleted in an ST). |
    | 🔤 Anomalie de mapping terminologique | The KO verdict stems from a value that is valid in the KB grammar but for a *different* branch/type than the one carrying it (e.g. OP-07: "restricted" valid only for `selection`, misapplied to `assignment`) — likely a `chorus-import-project` alignment error, not a real defect. |
    | ❓ Incertain | Element carries `_a_confirmer: 1` — verdict may change once the ambiguous mapping is resolved by the engineer. |
-   | ⛔ Non traité | Element is `(unprocessed)` with no `_rule_trace` and no `motif` — no rule ever reached this Frame. The report shows the probable cause (missing upstream slot) from `%OPTIONAL_SLOT_HINTS`. `chorus-complete-report` Phase C1.5 will assign the final ⛔ class and expose it in the Synthèse table. |
+   | ⬜ Non évalué | Element has verdict `NON_CONTROLE` — no rule fired on this Frame (ENG-119). Report shows the motif `"Aucune règle applicable — élément non évalué"` and any `%OPTIONAL_SLOT_HINTS`. Distinct from non-conformity: the product is not necessarily deficient — no rule was applicable. |
 
    > This classification is the single most valuable addition of `--explain` over
    > the base compliance report: it separates *"the product genuinely fails this
    > requirement"* from *"the import tooling mis-translated a term"* — two very
    > different actions for the reader (fix the product vs. fix the JSON).
-   > The ⛔ class surfaces a third distinct failure mode: *"the pipeline never even
-   > evaluated this element"* — invisible in the base compliance report where it
-   > appears as a silent `(unprocessed)` line mixed in with conformes/non-conformes.
+   > The ⬜ class surfaces a third distinct failure mode: *"the pipeline never even
+   > evaluated this element"* (ENG-119 `NON_CONTROLE`) — previously invisible where it
+   > appeared as a silent `(unprocessed)` line mixed in with conformes/non-conformes.
+   > ⛔ class is retired: all formerly `(unprocessed)` elements now carry verdict `NON_CONTROLE`.
 
 ### Phase E3 — Per-element explanation block format
 
@@ -544,7 +541,7 @@ English corpus:
 # Non-Conformity Explanation — <sandbox-name> / <project-file or "--all">
 Date: <YYYY-MM-DD>
 Analysis: RESOLVED ✅ / FAILED ❌  [→ `chorus-complete-report` will update if n_u > 0]
-Elements explained: <N> (📋 <n_subst> substantial · 🔤 <n_map> mapping · ❓ <n_unc> uncertain · ⛔ <n_unp> unprocessed)
+Elements explained: <N> (📋 <n_subst> substantial · 🔤 <n_map> mapping · ❓ <n_unc> uncertain · ⬜ <n_nc> not_evaluated)
 <if n_caveat > 0:>
 Compliant elements with reservation: <n_caveat> (see § Non-blocking reservations)
 
@@ -666,11 +663,16 @@ Print: `[explain] Explanation file written → workspace/<entity>/reports/explai
 From the same `element_status()` results as Phase 6:
 
 ```
-n_total       = elements evaluable (excluding reference-catalogue / sentinel types)
-n_conforme    = count CONFORME
+n_total        = elements evaluable (excluding reference-catalogue / sentinel types)
+n_conforme     = count CONFORME
 n_non_conforme = count NON_CONFORME
-n_incertain   = count elements with _a_confirmer: 1
-taux          = round(100 * n_conforme / n_total)
+n_non_controle = count NON_CONTROLE                          (ENG-119 — excluded from taux)
+n_incertain    = count elements with _a_confirmer: 1
+n_evaluated    = n_conforme + n_non_conforme + n_incertain   (ENG-120 denominator)
+taux           = n_evaluated > 0 ? round(100 * n_conforme / n_evaluated) : 'N/A'
+                 # ENG-120: excludes NON_CONTROLE from denominator
+                 # For backward compat with reports without n_non_controle:
+                 #   n_evaluated = n_total (old formula) — no regression
 ```
 
 Classify each NON_CONFORME element per Phase E2 step 5 (📋 substantielle / 🔤 mapping)
@@ -684,6 +686,17 @@ taux_reel = round(100 * (n_conforme + n_map) / n_total)   # optimistic rate if a
                                                             # out to be import errors,
                                                             # not real defects
 ```
+
+**ENG-123 — `_source_scope_limits` per-agent coverage check:**
+If the project JSON contains `_source_scope_limits` (non-empty list), and if
+any `_source_scope_limits` domain matches an agent that has 0 elements in `TARGETS`
+AND 0 elements counted in Phase 6 (n_conforme + n_non_conforme + n_non_controle = 0
+for that agent's `type_element` scope):
+- In the Phase S2 synthesis: include a "Périmètre non évaluable" section listing those domains
+  (French) / "Scope not evaluable" (English) — see template above.
+- In the Phase E3 explain blocks: if an agent section would otherwise be empty (0 elements),
+  replace the empty section with: `> Hors périmètre — source ne couvre pas ce domaine.`
+  rather than omitting it silently.
 
 Additionally (ENG-071 — `caveat_motif` convention, `chorus-engine-yaml.md`):
 
@@ -729,18 +742,19 @@ French corpus (default template):
 ## Résultat en un coup d'œil
 
 ┌─────────────────────────────────────────────────────────┐
-│   Taux de conformité observé  :  <taux>%  (<n_conforme>/<n_total>)  │
+│   Taux de conformité observé  :  <taux>%  (<n_conforme>/<n_evaluated>)  │
 │   Taux de conformité corrigé* :  <taux_reel>%  (si anomalies de mapping résolues) │
 └─────────────────────────────────────────────────────────┘
 
 | Indicateur | Valeur |
 |---|---|
-| Éléments évalués | <n_total> |
+| Éléments évalués | <n_evaluated> |
 | ✅ Conformes | <n_conforme> |
 | ❌ Non conformes | <n_non_conforme> |
 | — dont non-conformités substantielles 📋 | <n_subst> |
 | — dont anomalies de mapping terminologique 🔤 | <n_map> |
 | ❓ Éléments à confirmer | <n_incertain> |
+| ⬜ Non évalués (NON_CONTROLE) | <n_non_controle> |
 <if n_caveat > 0:>
 | ⚠️ Conformes avec réserve non bloquante | <n_caveat> |
 
@@ -774,6 +788,16 @@ Aucune anomalie de mapping détectée.
 <if n_incertain == 0:>
 Aucun élément à confirmer.
 
+<if _source_scope_limits present and non-empty (ENG-123):>
+## Périmètre non évaluable par cette source
+
+⚠️ Les domaines suivants n'ont pu être évalués (aucun élément disponible dans la source) :
+
+<for each domain in _source_scope_limits:>
+  • <domain>
+
+→ Pour une évaluation complète, fournir une source complémentaire couvrant ces domaines.
+
 ## Recommandation
 
 <one short paragraph, auto-generated from the figures above, e.g.:>
@@ -806,18 +830,19 @@ English corpus:
 ## Result at a glance
 
 ┌─────────────────────────────────────────────────────────────────┐
-│   Observed compliance rate  :  <taux>%  (<n_conforme>/<n_total>) │
+│   Observed compliance rate  :  <taux>%  (<n_conforme>/<n_evaluated>) │
 │   Adjusted compliance rate* :  <taux_reel>%  (if mapping issues resolved) │
 └─────────────────────────────────────────────────────────────────┘
 
 | Indicator | Value |
 |---|---|
-| Elements evaluated | <n_total> |
+| Elements evaluated | <n_evaluated> |
 | ✅ Compliant | <n_conforme> |
 | ❌ Non-compliant | <n_non_conforme> |
 | — of which substantial non-conformities 📋 | <n_subst> |
 | — of which terminology-mapping anomalies 🔤 | <n_map> |
 | ❓ Elements to confirm | <n_incertain> |
+| ⬜ Not evaluated (NON_CONTROLE) | <n_non_controle> |
 <if n_caveat > 0:>
 | ⚠️ Compliant with non-blocking reservation | <n_caveat> |
 
@@ -850,6 +875,16 @@ No mapping anomaly detected.
 
 <if n_incertain == 0:>
 No element to confirm.
+
+<if _source_scope_limits present and non-empty (ENG-123):>
+## Scope not evaluable from this source
+
+⚠️ The following domains could not be evaluated (no elements available in the source):
+
+<for each domain in _source_scope_limits:>
+  • <domain>
+
+→ For a complete evaluation, provide a supplementary source covering these domains.
 
 ## Recommendation
 

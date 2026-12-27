@@ -211,6 +211,68 @@ For each slot written by the rule (from Phase 1.2 EFFET writes):
 ```
 Fallback : `eca__read_file(<slug>.org)` § Dictionnaire des slots si MCP indisponible.
 
+### 2.5 — Références hors corpus dans `non_conformity_motif` (ENG-124)
+
+> **Purpose:** detect normative references in `non_conformity_motif` / `ACTION` verdict
+> blocks that are not traceable to any `CORPUS:` header in the sandbox's KB org files.
+> Such references make the report non-auditable: a reviewer cannot verify the normative
+> source of the requirement.
+
+For each rule with a `non_conformity_motif` write in its EFFET/ACTION:
+
+**Step 1 — Extract references.**
+Scan `non_conformity_motif` values (and inline EFFET comments near them) for reference patterns:
+```
+FIPS \d+(\.\d+)*        (e.g. "FIPS 203", "FIPS 140-3")
+RFC \d+                  (e.g. "RFC 8017", "RFC 9106")
+ISO \d+(\-\d+)*         (e.g. "ISO 29192-2")
+§\d+(\.\d+)*            (e.g. "§4.5", "§2.1.1")
+Art\.\s*\d+             (e.g. "Art. 10")
+NIST SP \d+(\-\d+)*     (e.g. "NIST SP 800-57")
+```
+
+**Step 2 — Traceability check.**
+For each extracted reference, search the sandbox's org KB files (`agent/chorus/<slug>.org`)
+for a matching `CORPUS:` header or `# CORPUS:` annotation:
+```
+# Via MCP (ENG-088/ENG-096) — preferred:
+corpus_hit = chorus_kb_rule_catalog(sandbox, agent=slug)
+# Check whether the reference string appears in any corpus_ref of the catalog
+# Fallback: grep for the reference pattern in $SANDBOX/agent/chorus/<slug>.org
+
+grep -r "CORPUS:.*<ref>" $SANDBOX/agent/chorus/
+grep -r "corpus_ref.*<ref>" $SANDBOX/agent/chorus/
+grep -r "<ref>" $SANDBOX/corpus/*.md   # direct corpus file scan
+```
+
+**Step 3 — Classify finding.**
+| Situation | Level |
+|---|---|
+| Reference traced in `CORPUS:` headers or corpus files | ✅ OK — no finding |
+| Reference absent from CORPUS headers BUT present in `agent/chorus/<slug>.org` KB narrative | ⚠️ W-EXT-REF-WARN — `"Référence citée non tracée au Catalogue de règles : <ref>"` |
+| Reference absent from CORPUS headers AND absent from KB narrative | ❌ W-EXT-REF-ERROR — `"Référence externe non tracée dans le corpus : <ref> dans règle <rule_id>"` |
+| RFC/document non endorsed by the corpus authority (e.g. FIPS 203 in ANSSI sandbox) | ⚠️ W-EXT-REF-AUTH — `"RFC/FIPS non endossé par le corpus — autorité externe : <ref>"` |
+
+> **Règle d'autorité (non-endorsed):** a reference is flagged W-EXT-REF-AUTH when it
+> names a normative source from an authority different from the sandbox's reference corpus
+> (e.g. FIPS 203/204/205 in a sandbox whose corpus is ANSSI-only). The verdict is still
+> technically correct — the flag is an auditability warning, not a rule error.
+
+**Step 4 — `--fix` action.**
+For each W-EXT-REF finding, `--fix` adds a trailing comment to the `non_conformity_motif`
+write line in the YAML ACTION:
+```yaml
+  $f->set('non_conformity_motif', "... FIPS 203 §8 ...");  # [EXT-REF] Source : hors corpus — vérification manuelle requise
+```
+Never modifies the motif text itself — only adds an auditing comment.
+
+**Step 5 — Report in Phase 5 summary.**
+```
+W-EXT-REF-ERROR : <N>  (références introuvables dans le corpus)
+W-EXT-REF-WARN  : <N>  (références citées mais non tracées au Catalogue)
+W-EXT-REF-AUTH  : <N>  (documents non endossés par l'autorité corpus)
+```
+
 ---
 
 ## Phase 3 — Pitfalls moteur
@@ -826,6 +888,9 @@ Summary: 7 findings (2 🔴  2 🟠  1 ⚠️  2 📝)
   🟠 2 significant — review recommended
   ⚠️ 1 warning   — human decision required
   📝 2 info      — informational
+  W-EXT-REF-ERROR: <N>  (ENG-124 — références hors corpus introuvables)
+  W-EXT-REF-WARN:  <N>  (ENG-124 — références non tracées au Catalogue)
+  W-EXT-REF-AUTH:  <N>  (ENG-124 — documents non endossés par l'autorité corpus)
 
 Report: workspace/reports/audit-rules-001.md  (--report flag)
 ```
